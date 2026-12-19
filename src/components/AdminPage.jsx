@@ -1,0 +1,1462 @@
+import { useEffect, useState } from 'react';
+import { Trash2 } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import SmartImage from './SmartImage';
+
+const COMICS_BUCKET = 'comics';
+const COMIC_CACHE_KEY = 'comicsai-latest-comic-v1';
+const STORAGE_REMOVE_BATCH_SIZE = 100;
+
+function extractStoragePath(url, bucket = COMICS_BUCKET) {
+  if (!url || typeof url !== 'string') return null;
+  const marker = `/storage/v1/object/public/${bucket}/`;
+  const markerIndex = url.indexOf(marker);
+  if (markerIndex === -1) return null;
+
+  const rawPath = url.slice(markerIndex + marker.length).split('?')[0].split('#')[0];
+  if (!rawPath) return null;
+
+  try {
+    return decodeURIComponent(rawPath) || null;
+  } catch {
+    return null;
+  }
+}
+
+function slugify(text) {
+  return text
+    .toString()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-');
+}
+
+function formatFileSize(bytes) {
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export default function AdminPage({ onBackToReader }) {
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  // Login form state
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  // Comics state
+  const [comics, setComics] = useState([]);
+  const [selectedComicId, setSelectedComicId] = useState('');
+  const [comicForm, setComicForm] = useState({
+    slug: '',
+    title: '',
+    author: '',
+    description: '',
+  });
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [comicSaving, setComicSaving] = useState(false);
+  const [comicNotice, setComicNotice] = useState(null);
+  const [editComicForm, setEditComicForm] = useState({
+    title: '',
+    author: '',
+    description: '',
+  });
+  const [comicEditSaving, setComicEditSaving] = useState(false);
+  const [comicDeleteTarget, setComicDeleteTarget] = useState(null);
+  const [comicDeleting, setComicDeleting] = useState(false);
+
+  // Chapters state
+  const [chapters, setChapters] = useState([]);
+  const [selectedChapterId, setSelectedChapterId] = useState('');
+  const [chapterForm, setChapterForm] = useState({
+    chapter_number: 1,
+    title: '',
+  });
+  const [chapterSaving, setChapterSaving] = useState(false);
+  const [chapterNotice, setChapterNotice] = useState(null);
+  const [editChapterTitle, setEditChapterTitle] = useState('');
+  const [chapterEditSaving, setChapterEditSaving] = useState(false);
+
+  // Existing pages state
+  const [pages, setPages] = useState([]);
+  const [pagesLoading, setPagesLoading] = useState(false);
+  const [pagesError, setPagesError] = useState('');
+  const [pageReplaceStatus, setPageReplaceStatus] = useState({});
+
+  // Upload queue state
+  const [uploadItems, setUploadItems] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadSummary, setUploadSummary] = useState(null);
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setSession(data?.session ?? null);
+      setAuthLoading(false);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession ?? null);
+    });
+
+    return () => {
+      mounted = false;
+      subscription?.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !session) return;
+    loadComics();
+  }, [session]);
+
+  useEffect(() => {
+    if (!supabase || !session || !selectedComicId) {
+      setChapters([]);
+      setSelectedChapterId('');
+      return;
+    }
+    loadChapters(selectedComicId);
+  }, [session, selectedComicId]);
+
+  useEffect(() => {
+    const current = comics.find((c) => String(c.id) === String(selectedComicId));
+    if (current) {
+      setEditComicForm({
+        title: current.title || '',
+        author: current.author || '',
+        description: current.description || '',
+      });
+    } else {
+      setEditComicForm({ title: '', author: '', description: '' });
+    }
+  }, [selectedComicId, comics]);
+
+  useEffect(() => {
+    const current = chapters.find((ch) => String(ch.id) === String(selectedChapterId));
+    setEditChapterTitle(current ? current.title || '' : '');
+  }, [selectedChapterId, chapters]);
+
+  useEffect(() => {
+    if (!supabase || !session || !selectedChapterId) {
+      setPages([]);
+      setPagesError('');
+      setPageReplaceStatus({});
+      return;
+    }
+    loadPages(selectedChapterId);
+  }, [session, selectedChapterId]);
+
+  async function loadComics() {
+    const { data, error } = await supabase
+      .from('comics')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      setComicNotice({ type: 'error', message: `Không thể tải danh sách truyện: ${error.message}` });
+      return;
+    }
+
+    setComics(data || []);
+    if (data && data.length > 0 && !selectedComicId) {
+      setSelectedComicId(String(data[0].id));
+    }
+  }
+
+  async function loadChapters(comicId) {
+    const { data, error } = await supabase
+      .from('chapters')
+      .select('*')
+      .eq('comic_id', comicId)
+      .order('chapter_number', { ascending: true });
+
+    if (error) {
+      setChapterNotice({ type: 'error', message: `Không thể tải danh sách chương: ${error.message}` });
+      return;
+    }
+
+    const list = data || [];
+    setChapters(list);
+    if (list.length > 0) {
+      setSelectedChapterId(String(list[0].id));
+      const maxChapter = Math.max(...list.map((c) => Number(c.chapter_number) || 0));
+      setChapterForm((prev) => ({ ...prev, chapter_number: maxChapter + 1 }));
+    } else {
+      setSelectedChapterId('');
+      setChapterForm((prev) => ({ ...prev, chapter_number: 1 }));
+    }
+  }
+
+  async function loadPages(chapterId) {
+    if (!supabase || !chapterId) return;
+    setPagesLoading(true);
+    setPagesError('');
+
+    const { data, error } = await supabase
+      .from('pages')
+      .select('*')
+      .eq('chapter_id', chapterId)
+      .order('page_number', { ascending: true });
+
+    setPagesLoading(false);
+
+    if (error) {
+      setPages([]);
+      setPagesError(`Không thể tải danh sách trang: ${error.message}`);
+      return;
+    }
+
+    setPages(data || []);
+    setPageReplaceStatus({});
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    if (!supabase) return;
+    setLoginError('');
+    setLoginSubmitting(true);
+
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+
+    setLoginSubmitting(false);
+    if (error) {
+      setLoginError(error.message || 'Đăng nhập thất bại. Vui lòng kiểm tra lại email và mật khẩu.');
+    } else {
+      setPassword('');
+    }
+  }
+
+  async function handleLogout() {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setComics([]);
+    setChapters([]);
+    setPages([]);
+    setPageReplaceStatus({});
+    setSelectedComicId('');
+    setSelectedChapterId('');
+    setUploadItems([]);
+    setUploadSummary(null);
+  }
+
+  async function handleCreateComic(e) {
+    e.preventDefault();
+    if (!supabase) return;
+
+    const cleanTitle = comicForm.title.trim();
+    const cleanSlug = (comicForm.slug.trim() || slugify(cleanTitle)).toLowerCase();
+
+    if (!cleanTitle || !cleanSlug) {
+      setComicNotice({ type: 'error', message: 'Vui lòng nhập tên truyện và slug hợp lệ.' });
+      return;
+    }
+
+    setComicSaving(true);
+    setComicNotice(null);
+
+    const { data, error } = await supabase
+      .from('comics')
+      .insert({
+        slug: cleanSlug,
+        title: cleanTitle,
+        author: comicForm.author.trim() || 'ComicsAI Studio',
+        description: comicForm.description.trim(),
+      })
+      .select()
+      .single();
+
+    setComicSaving(false);
+
+    if (error) {
+      setComicNotice({ type: 'error', message: `Lỗi tạo truyện: ${error.message}` });
+      return;
+    }
+
+    setComics((prev) => [data, ...prev]);
+    setSelectedComicId(String(data.id));
+    setComicForm({ slug: '', title: '', author: '', description: '' });
+    setSlugTouched(false);
+    setComicNotice({ type: 'success', message: `Đã tạo truyện "${data.title}".` });
+  }
+
+  async function handleUpdateComic(e) {
+    e.preventDefault();
+    if (!supabase || !selectedComic) return;
+
+    const cleanTitle = editComicForm.title.trim();
+    const cleanAuthor = editComicForm.author.trim() || 'ComicsAI Studio';
+    const cleanDescription = editComicForm.description.trim();
+
+    if (!cleanTitle) {
+      setComicNotice({ type: 'error', message: 'Tên truyện không được để trống.' });
+      return;
+    }
+
+    setComicEditSaving(true);
+    setComicNotice(null);
+
+    const { error } = await supabase
+      .from('comics')
+      .update({
+        title: cleanTitle,
+        author: cleanAuthor,
+        description: cleanDescription,
+      })
+      .eq('id', selectedComic.id);
+
+    setComicEditSaving(false);
+
+    if (error) {
+      setComicNotice({ type: 'error', message: `Lỗi cập nhật truyện: ${error.message}` });
+      return;
+    }
+
+    setComics((prev) =>
+      prev.map((c) =>
+        String(c.id) === String(selectedComic.id)
+          ? { ...c, title: cleanTitle, author: cleanAuthor, description: cleanDescription }
+          : c
+      )
+    );
+    setComicNotice({ type: 'success', message: `Đã lưu thay đổi cho truyện "${cleanTitle}".` });
+  }
+
+  async function handleDeleteComic() {
+    if (!supabase || !comicDeleteTarget || comicDeleting) return;
+
+    const targetComic = comicDeleteTarget;
+    setComicDeleting(true);
+    setComicNotice(null);
+
+    try {
+      // 1. Collect all chapter IDs and page image URLs before deleting DB rows
+      const { data: comicChapters, error: chaptersQueryError } = await supabase
+        .from('chapters')
+        .select('id')
+        .eq('comic_id', targetComic.id);
+
+      if (chaptersQueryError) throw chaptersQueryError;
+
+      const chapterIds = (comicChapters || []).map((ch) => ch.id);
+      let comicPages = [];
+
+      if (chapterIds.length > 0) {
+        const { data: pagesData, error: pagesQueryError } = await supabase
+          .from('pages')
+          .select('image_url')
+          .in('chapter_id', chapterIds);
+
+        if (pagesQueryError) throw pagesQueryError;
+        comicPages = pagesData || [];
+      }
+
+      const pathSet = new Set();
+      [
+        targetComic.cover_url,
+        targetComic.thumbnail_url,
+        ...comicPages.map((p) => p.image_url),
+      ].forEach((url) => {
+        const relativePath = extractStoragePath(url, COMICS_BUCKET);
+        if (relativePath) {
+          pathSet.add(relativePath);
+        }
+      });
+
+      const storagePaths = Array.from(pathSet);
+
+      // 2. Remove collected files from Storage in batches of max 100 (non-blocking on partial failures)
+      if (storagePaths.length > 0) {
+        try {
+          for (let i = 0; i < storagePaths.length; i += STORAGE_REMOVE_BATCH_SIZE) {
+            const batch = storagePaths.slice(i, i + STORAGE_REMOVE_BATCH_SIZE);
+            const { error: removeError } = await supabase.storage
+              .from(COMICS_BUCKET)
+              .remove(batch);
+            if (removeError) {
+              console.warn('Không thể xóa một số ảnh trên Supabase Storage:', removeError);
+            }
+          }
+        } catch (storageErr) {
+          console.warn('Lỗi khi dọn ảnh trên Supabase Storage:', storageErr);
+        }
+      }
+
+      // 3. Delete related DB records (pages -> chapters -> comic)
+      if (chapterIds.length > 0) {
+        const { error: deletePagesError } = await supabase
+          .from('pages')
+          .delete()
+          .in('chapter_id', chapterIds);
+
+        if (deletePagesError) throw deletePagesError;
+
+        const { error: deleteChaptersError } = await supabase
+          .from('chapters')
+          .delete()
+          .eq('comic_id', targetComic.id);
+
+        if (deleteChaptersError) throw deleteChaptersError;
+      }
+
+      const { error: deleteComicError } = await supabase
+        .from('comics')
+        .delete()
+        .eq('id', targetComic.id);
+
+      if (deleteComicError) throw deleteComicError;
+
+      // 4. Update local state & clear client cache
+      const remainingComics = comics.filter(
+        (c) => String(c.id) !== String(targetComic.id)
+      );
+      setComics(remainingComics);
+
+      if (String(selectedComicId) === String(targetComic.id)) {
+        setSelectedComicId(remainingComics[0]?.id ? String(remainingComics[0].id) : '');
+        setChapters([]);
+        setSelectedChapterId('');
+        setPages([]);
+        setPageReplaceStatus({});
+        setUploadItems([]);
+        setUploadSummary(null);
+      }
+
+      try {
+        localStorage.removeItem(COMIC_CACHE_KEY);
+      } catch {
+        // Ignore storage access errors
+      }
+
+      setComicDeleteTarget(null);
+      setComicNotice({
+        type: 'success',
+        message: `Đã xóa vĩnh viễn truyện "${targetComic.title}" cùng toàn bộ chương, trang và ảnh liên quan.`,
+      });
+    } catch (err) {
+      console.error('Lỗi khi xóa truyện:', err);
+      setComicDeleteTarget(null);
+      setComicNotice({
+        type: 'error',
+        message: `Lỗi xóa truyện: ${err?.message || 'Không thể xóa truyện.'}`,
+      });
+    } finally {
+      setComicDeleting(false);
+    }
+  }
+
+  async function handleCreateChapter(e) {
+    e.preventDefault();
+    if (!supabase || !selectedComicId) return;
+
+    const chNum = Number(chapterForm.chapter_number);
+    if (!Number.isFinite(chNum) || chNum < 1) {
+      setChapterNotice({ type: 'error', message: 'Số chương phải là số nguyên dương.' });
+      return;
+    }
+
+    setChapterSaving(true);
+    setChapterNotice(null);
+
+    const { data, error } = await supabase
+      .from('chapters')
+      .insert({
+        comic_id: selectedComicId,
+        chapter_number: chNum,
+        title: chapterForm.title.trim() || `Chương ${chNum}`,
+      })
+      .select()
+      .single();
+
+    setChapterSaving(false);
+
+    if (error) {
+      setChapterNotice({ type: 'error', message: `Lỗi tạo chương: ${error.message}` });
+      return;
+    }
+
+    const updated = [...chapters, data].sort(
+      (a, b) => (a.chapter_number ?? 0) - (b.chapter_number ?? 0)
+    );
+    setChapters(updated);
+    setSelectedChapterId(String(data.id));
+    setChapterForm({ chapter_number: chNum + 1, title: '' });
+    setChapterNotice({ type: 'success', message: `Đã tạo Chương ${data.chapter_number}.` });
+  }
+
+  async function handleUpdateChapterTitle(e) {
+    e.preventDefault();
+    if (!supabase || !selectedChapter) return;
+
+    const cleanTitle = editChapterTitle.trim() || `Chương ${selectedChapter.chapter_number}`;
+    setChapterEditSaving(true);
+    setChapterNotice(null);
+
+    const { error } = await supabase
+      .from('chapters')
+      .update({ title: cleanTitle })
+      .eq('id', selectedChapter.id);
+
+    setChapterEditSaving(false);
+
+    if (error) {
+      setChapterNotice({ type: 'error', message: `Lỗi cập nhật tiêu đề chương: ${error.message}` });
+      return;
+    }
+
+    setChapters((prev) =>
+      prev.map((ch) =>
+        String(ch.id) === String(selectedChapter.id) ? { ...ch, title: cleanTitle } : ch
+      )
+    );
+    setChapterNotice({
+      type: 'success',
+      message: `Đã lưu tiêu đề cho Chương ${selectedChapter.chapter_number}.`,
+    });
+  }
+
+  async function handleReplacePageImage(page, file) {
+    if (!supabase || !selectedComic || !selectedChapter || !file) return;
+
+    setPageReplaceStatus((prev) => ({
+      ...prev,
+      [page.id]: { status: 'uploading', message: 'Đang tải ảnh mới...' },
+    }));
+
+    try {
+      const rawExt = file.name.includes('.')
+        ? file.name.split('.').pop().toLowerCase()
+        : 'webp';
+      const ext = rawExt === 'webp' || file.type === 'image/webp' ? 'webp' : rawExt;
+      const paddedPage = String(page.page_number).padStart(3, '0');
+      const newStoragePath = `${selectedComic.slug}/${selectedChapter.chapter_number}/${paddedPage}_${Date.now()}.${ext}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from('comics')
+        .upload(newStoragePath, file, {
+          upsert: true,
+          contentType: file.type || undefined,
+        });
+
+      if (uploadError) throw uploadError;
+
+      const { data: urlData } = supabase.storage
+        .from('comics')
+        .getPublicUrl(newStoragePath);
+
+      const newPublicUrl = urlData?.publicUrl;
+      if (!newPublicUrl) {
+        throw new Error('Không lấy được public URL mới từ Supabase Storage.');
+      }
+
+      const { error: updateError } = await supabase
+        .from('pages')
+        .update({ image_url: newPublicUrl })
+        .eq('id', page.id);
+
+      if (updateError) throw updateError;
+
+      setPages((prev) =>
+        prev.map((p) => (p.id === page.id ? { ...p, image_url: newPublicUrl } : p))
+      );
+
+      let cleanupWarning = '';
+      try {
+        const marker = '/storage/v1/object/public/comics/';
+        const oldUrl = page.image_url || '';
+        const markerIndex = oldUrl.indexOf(marker);
+        if (markerIndex !== -1) {
+          const rawOldPath = oldUrl.slice(markerIndex + marker.length).split('?')[0];
+          const oldPath = decodeURIComponent(rawOldPath);
+          if (oldPath && oldPath !== newStoragePath) {
+            const { error: removeError } = await supabase.storage
+              .from('comics')
+              .remove([oldPath]);
+            if (removeError) {
+              cleanupWarning = `Không thể xóa ảnh cũ (${removeError.message})`;
+            }
+          }
+        }
+      } catch (cleanupErr) {
+        cleanupWarning = `Không thể xóa ảnh cũ (${cleanupErr?.message || 'lỗi không xác định'})`;
+      }
+
+      setPageReplaceStatus((prev) => ({
+        ...prev,
+        [page.id]: cleanupWarning
+          ? {
+              status: 'warning',
+              message: `Đã cập nhật trang thành công. Cảnh báo: ${cleanupWarning}`,
+            }
+          : {
+              status: 'success',
+              message: 'Đã thay ảnh và xóa ảnh cũ thành công.',
+            },
+      }));
+    } catch (err) {
+      setPageReplaceStatus((prev) => ({
+        ...prev,
+        [page.id]: {
+          status: 'error',
+          message: err?.message || 'Lỗi thay ảnh trang.',
+        },
+      }));
+    }
+  }
+
+  function handleFilesSelected(e) {
+    const fileList = Array.from(e.target.files || []);
+    if (fileList.length === 0) return;
+
+    const sorted = [...fileList].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+
+    const items = sorted.map((file, idx) => ({
+      id: `${file.name}-${idx}-${file.size}`,
+      file,
+      pageNumber: idx + 1,
+      status: 'pending', // 'pending' | 'uploading' | 'success' | 'error'
+      progress: 0,
+      errorMessage: '',
+    }));
+
+    setUploadItems(items);
+    setUploadSummary(null);
+    e.target.value = '';
+  }
+
+  async function handleUploadAll() {
+    const activeComic = comics.find((c) => String(c.id) === String(selectedComicId));
+    const activeChapter = chapters.find((ch) => String(ch.id) === String(selectedChapterId));
+
+    if (!activeComic || !activeChapter) {
+      setUploadSummary({
+        type: 'error',
+        message: 'Vui lòng chọn hoặc tạo truyện và chương trước khi tải ảnh lên.',
+      });
+      return;
+    }
+
+    if (uploadItems.length === 0) {
+      setUploadSummary({
+        type: 'error',
+        message: 'Vui lòng chọn ít nhất một file ảnh.',
+      });
+      return;
+    }
+
+    setUploading(true);
+    setUploadSummary(null);
+
+    let successCount = 0;
+    let errorCount = 0;
+
+    for (let i = 0; i < uploadItems.length; i += 1) {
+      const item = uploadItems[i];
+
+      setUploadItems((prev) =>
+        prev.map((entry, idx) =>
+          idx === i
+            ? { ...entry, status: 'uploading', progress: 25, errorMessage: '' }
+            : entry
+        )
+      );
+
+      try {
+        const rawExt = item.file.name.includes('.')
+          ? item.file.name.split('.').pop().toLowerCase()
+          : 'webp';
+        const ext = rawExt === 'webp' || item.file.type === 'image/webp' ? 'webp' : rawExt;
+        const paddedPage = String(item.pageNumber).padStart(3, '0');
+        const storagePath = `${activeComic.slug}/${activeChapter.chapter_number}/${paddedPage}.${ext}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from('comics')
+          .upload(storagePath, item.file, {
+            upsert: true,
+            contentType: item.file.type || undefined,
+          });
+
+        if (uploadError) throw uploadError;
+
+        setUploadItems((prev) =>
+          prev.map((entry, idx) => (idx === i ? { ...entry, progress: 70 } : entry))
+        );
+
+        const { data: urlData } = supabase.storage
+          .from('comics')
+          .getPublicUrl(storagePath);
+
+        const publicUrl = urlData?.publicUrl;
+        if (!publicUrl) {
+          throw new Error('Không lấy được public URL từ Supabase Storage.');
+        }
+
+        const { data: existingPage, error: lookupError } = await supabase
+          .from('pages')
+          .select('id')
+          .eq('chapter_id', activeChapter.id)
+          .eq('page_number', item.pageNumber)
+          .maybeSingle();
+
+        if (lookupError) throw lookupError;
+
+        if (existingPage?.id) {
+          const { error: updateError } = await supabase
+            .from('pages')
+            .update({ image_url: publicUrl })
+            .eq('id', existingPage.id);
+          if (updateError) throw updateError;
+        } else {
+          const { error: insertError } = await supabase.from('pages').insert({
+            chapter_id: activeChapter.id,
+            page_number: item.pageNumber,
+            image_url: publicUrl,
+          });
+          if (insertError) throw insertError;
+        }
+
+        successCount += 1;
+        setUploadItems((prev) =>
+          prev.map((entry, idx) =>
+            idx === i ? { ...entry, status: 'success', progress: 100 } : entry
+          )
+        );
+      } catch (err) {
+        errorCount += 1;
+        setUploadItems((prev) =>
+          prev.map((entry, idx) =>
+            idx === i
+              ? {
+                  ...entry,
+                  status: 'error',
+                  progress: 0,
+                  errorMessage: err?.message || 'Lỗi tải ảnh lên',
+                }
+              : entry
+          )
+        );
+      }
+    }
+
+    setUploading(false);
+    setUploadSummary({
+      type: errorCount === 0 ? 'success' : 'error',
+      message:
+        errorCount === 0
+          ? `Tải lên thành công ${successCount}/${uploadItems.length} trang!`
+          : `Hoàn tất với ${successCount} trang thành công và ${errorCount} trang lỗi.`,
+    });
+
+    if (successCount > 0) {
+      await loadPages(activeChapter.id);
+    }
+  }
+
+  const selectedComic = comics.find((c) => String(c.id) === String(selectedComicId));
+  const selectedChapter = chapters.find((ch) => String(ch.id) === String(selectedChapterId));
+
+  return (
+    <div className="flex-1 bg-[#FAF8F5] text-[#2D2A26] dark:bg-[#141413] dark:text-[#F2EFE9]">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-20 border-b border-[#EAE6DF] bg-[#FFFFFF]/90 backdrop-blur-md dark:border-[#2C2A27] dark:bg-[#1C1B19]/90">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#D17A5C] text-sm font-bold text-white">
+              A
+            </span>
+            <div>
+              <h1 className="text-base font-semibold tracking-tight sm:text-lg">
+                Quản trị truyện · ComicsAI
+              </h1>
+              {session?.user?.email && (
+                <p className="text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                  {session.user.email}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onBackToReader}
+              className="rounded-lg border border-[#EAE6DF] bg-[#FAF8F5] px-3.5 py-2 text-xs font-medium text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F] dark:text-[#F2EFE9]"
+            >
+              Quay về trang đọc
+            </button>
+
+            {session && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="rounded-lg bg-[#2D2A26] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#D17A5C] dark:bg-[#F2EFE9] dark:text-[#141413] dark:hover:bg-[#D17A5C] dark:hover:text-white"
+              >
+                Đăng xuất
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+        {!supabase ? (
+          <div className="mx-auto max-w-lg rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+            <h2 className="text-lg font-semibold text-[#2D2A26] dark:text-[#F2EFE9]">
+              Chưa cấu hình Supabase
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#6E6A63] dark:text-[#A8A298]">
+              Vui lòng thiết lập <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 text-xs dark:bg-[#24221F]">VITE_SUPABASE_URL</code> và{' '}
+              <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 text-xs dark:bg-[#24221F]">VITE_SUPABASE_ANON_KEY</code> trong file{' '}
+              <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 text-xs dark:bg-[#24221F]">.env</code> để sử dụng trang quản trị.
+            </p>
+          </div>
+        ) : authLoading ? (
+          <div className="mx-auto max-w-md rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-8 text-center text-sm text-[#6E6A63] shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+            Đang kiểm tra phiên đăng nhập...
+          </div>
+        ) : !session ? (
+          <div className="mx-auto max-w-md rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm sm:p-8 dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+            <h2 className="text-xl font-bold tracking-tight">Đăng nhập quản trị</h2>
+            <p className="mt-1.5 text-sm text-[#6E6A63] dark:text-[#A8A298]">
+              Sử dụng tài khoản Supabase Auth để quản lý truyện và tải ảnh trang.
+            </p>
+
+            <form onSubmit={handleLogin} className="mt-6 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="admin@example.com"
+                  className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none transition focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                  Mật khẩu
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none transition focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                />
+              </div>
+
+              {loginError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                  {loginError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loginSubmitting}
+                className="w-full rounded-xl bg-[#D17A5C] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#B9684C] disabled:opacity-60"
+              >
+                {loginSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Step 1: Comic Selection & Creation */}
+            <section className="rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold">1. Chọn hoặc tạo truyện</h2>
+                {selectedComic && (
+                  <span className="rounded-full bg-[#FAF8F5] px-3 py-1 text-xs font-medium text-[#D17A5C] dark:bg-[#24221F]">
+                    Đang chọn: {selectedComic.title} ({selectedComic.slug})
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-4 grid gap-6 md:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                    Chọn truyện hiện có
+                  </label>
+                  <select
+                    value={selectedComicId}
+                    onChange={(e) => setSelectedComicId(e.target.value)}
+                    className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none transition focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                  >
+                    <option value="">-- Chọn truyện --</option>
+                    {comics.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title} ({c.slug})
+                      </option>
+                    ))}
+                  </select>
+
+                  {selectedComic && (
+                    <form
+                      onSubmit={handleUpdateComic}
+                      className="mt-4 space-y-3 rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-4 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    >
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                        Chỉnh sửa truyện đang chọn
+                      </p>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                          Slug (chỉ đọc)
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          disabled
+                          value={selectedComic.slug || ''}
+                          className="w-full cursor-not-allowed rounded-xl border border-[#EAE6DF] bg-[#F1ECE4] px-3 py-2 text-sm text-[#6E6A63] opacity-80 outline-none dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#A8A298]"
+                        />
+                        <p className="mt-1 text-[11px] text-[#6E6A63] dark:text-[#A8A298]">
+                          Giữ nguyên slug để không hỏng đường dẫn ảnh trên Storage
+                        </p>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                            Tên truyện
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="Tên truyện (title)"
+                            value={editComicForm.title}
+                            onChange={(e) =>
+                              setEditComicForm((prev) => ({ ...prev, title: e.target.value }))
+                            }
+                            className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                            Tác giả
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="Tác giả (author)"
+                            value={editComicForm.author}
+                            onChange={(e) =>
+                              setEditComicForm((prev) => ({ ...prev, author: e.target.value }))
+                            }
+                            className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                          Mô tả ngắn
+                        </label>
+                        <textarea
+                          rows={2}
+                          placeholder="Mô tả ngắn (description)"
+                          value={editComicForm.description}
+                          onChange={(e) =>
+                            setEditComicForm((prev) => ({
+                              ...prev,
+                              description: e.target.value,
+                            }))
+                          }
+                          className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={comicEditSaving || comicDeleting}
+                          className="rounded-xl bg-[#2D2A26] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#D17A5C] disabled:opacity-60 dark:bg-[#F2EFE9] dark:text-[#141413] dark:hover:bg-[#D17A5C] dark:hover:text-white"
+                        >
+                          {comicEditSaving ? 'Đang lưu...' : 'Lưu thay đổi'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={comicDeleting || comicEditSaving}
+                          onClick={() => setComicDeleteTarget(selectedComic)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 transition hover:border-red-300 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
+                          <span>{comicDeleting ? 'Đang xóa...' : 'Xóa truyện'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+
+                <form onSubmit={handleCreateComic} className="space-y-3 border-t border-[#EAE6DF] pt-4 md:border-l md:border-t-0 md:pl-6 md:pt-0 dark:border-[#2C2A27]">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                    Hoặc tạo truyện mới
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Tên truyện (title)"
+                      value={comicForm.title}
+                      onChange={(e) => {
+                        const nextTitle = e.target.value;
+                        setComicForm((prev) => ({
+                          ...prev,
+                          title: nextTitle,
+                          slug: slugTouched ? prev.slug : slugify(nextTitle),
+                        }));
+                      }}
+                      className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Slug (vd: hanh-trinh-moi)"
+                      value={comicForm.slug}
+                      onChange={(e) => {
+                        setSlugTouched(true);
+                        setComicForm((prev) => ({ ...prev, slug: e.target.value }));
+                      }}
+                      className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Tác giả (author)"
+                    value={comicForm.author}
+                    onChange={(e) =>
+                      setComicForm((prev) => ({ ...prev, author: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder="Mô tả ngắn (description)"
+                    value={comicForm.description}
+                    onChange={(e) =>
+                      setComicForm((prev) => ({ ...prev, description: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={comicSaving}
+                    className="rounded-xl bg-[#D17A5C] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#B9684C] disabled:opacity-60"
+                  >
+                    {comicSaving ? 'Đang tạo...' : '+ Tạo truyện mới'}
+                  </button>
+                </form>
+              </div>
+
+              {comicNotice && (
+                <div
+                  className={`mt-4 rounded-xl px-3.5 py-2.5 text-xs ${
+                    comicNotice.type === 'success'
+                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300'
+                  }`}
+                >
+                  {comicNotice.message}
+                </div>
+              )}
+            </section>
+
+            {/* Step 2: Chapter Selection & Creation */}
+            <section className="rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold">2. Chọn hoặc tạo chương</h2>
+                {selectedChapter && (
+                  <span className="rounded-full bg-[#FAF8F5] px-3 py-1 text-xs font-medium text-[#D17A5C] dark:bg-[#24221F]">
+                    Chương {selectedChapter.chapter_number}: {selectedChapter.title}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-4 grid gap-6 md:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                    Chọn chương của truyện đang chọn
+                  </label>
+                  <select
+                    disabled={!selectedComicId}
+                    value={selectedChapterId}
+                    onChange={(e) => setSelectedChapterId(e.target.value)}
+                    className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3.5 py-2.5 text-sm outline-none transition focus:border-[#D17A5C] disabled:opacity-50 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                  >
+                    <option value="">-- Chọn chương --</option>
+                    {chapters.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        Chương {ch.chapter_number}: {ch.title}
+                      </option>
+                    ))}
+                  </select>
+
+                  {selectedChapter && (
+                    <form
+                      onSubmit={handleUpdateChapterTitle}
+                      className="mt-4 space-y-3 rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-4 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    >
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                        Sửa tiêu đề Chương {selectedChapter.chapter_number}
+                      </p>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          type="text"
+                          placeholder="Tiêu đề chương"
+                          value={editChapterTitle}
+                          onChange={(e) => setEditChapterTitle(e.target.value)}
+                          className="flex-1 rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={chapterEditSaving}
+                          className="shrink-0 rounded-xl bg-[#2D2A26] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#D17A5C] disabled:opacity-60 dark:bg-[#F2EFE9] dark:text-[#141413] dark:hover:bg-[#D17A5C] dark:hover:text-white"
+                        >
+                          {chapterEditSaving ? 'Đang lưu...' : 'Lưu tiêu đề'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+
+                <form onSubmit={handleCreateChapter} className="space-y-3 border-t border-[#EAE6DF] pt-4 md:border-l md:border-t-0 md:pl-6 md:pt-0 dark:border-[#2C2A27]">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                    Hoặc tạo chương mới
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      placeholder="Số chương"
+                      value={chapterForm.chapter_number}
+                      onChange={(e) =>
+                        setChapterForm((prev) => ({
+                          ...prev,
+                          chapter_number: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Tiêu đề chương"
+                      value={chapterForm.title}
+                      onChange={(e) =>
+                        setChapterForm((prev) => ({ ...prev, title: e.target.value }))
+                      }
+                      className="sm:col-span-2 w-full rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={chapterSaving || !selectedComicId}
+                    className="rounded-xl bg-[#D17A5C] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#B9684C] disabled:opacity-60"
+                  >
+                    {chapterSaving ? 'Đang tạo...' : '+ Tạo chương mới'}
+                  </button>
+                </form>
+              </div>
+
+              {chapterNotice && (
+                <div
+                  className={`mt-4 rounded-xl px-3.5 py-2.5 text-xs ${
+                    chapterNotice.type === 'success'
+                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300'
+                  }`}
+                >
+                  {chapterNotice.message}
+                </div>
+              )}
+            </section>
+
+            {/* Step 3: Batch Page Upload */}
+            <section className="rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold">3. Tải lên ảnh các trang truyện</h2>
+                  <p className="mt-1 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                    Ảnh được tự động sắp xếp theo tên file và lưu tại{' '}
+                    <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 dark:bg-[#24221F]">
+                      {selectedComic?.slug || '{comic_slug}'}/{selectedChapter?.chapter_number ?? '{chapter_number}'}/001.webp
+                    </code>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={uploading || uploadItems.length === 0 || !selectedComic || !selectedChapter}
+                  onClick={handleUploadAll}
+                  className="rounded-xl bg-[#D17A5C] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#B9684C] disabled:opacity-50"
+                >
+                  {uploading ? 'Đang tải lên...' : `Tải lên ${uploadItems.length || ''} ảnh`}
+                </button>
+              </div>
+
+              <label className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#D8D0C5] bg-[#FAF8F5] px-6 py-8 text-center transition hover:border-[#D17A5C] dark:border-[#34312D] dark:bg-[#24221F]">
+                <span className="text-sm font-semibold text-[#2D2A26] dark:text-[#F2EFE9]">
+                  Chọn nhiều file ảnh cùng lúc
+                </span>
+                <span className="mt-1 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                  Hỗ trợ WebP, PNG, JPG... (sẽ giữ nguyên thứ tự theo tên file)
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*"
+                  disabled={uploading}
+                  onChange={handleFilesSelected}
+                  className="hidden"
+                />
+              </label>
+
+              {uploadSummary && (
+                <div
+                  className={`mt-4 rounded-xl px-4 py-3 text-xs font-medium ${
+                    uploadSummary.type === 'success'
+                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300'
+                  }`}
+                >
+                  {uploadSummary.message}
+                </div>
+              )}
+
+              {uploadItems.length > 0 && (
+                <div className="mt-4 space-y-2.5">
+                  {uploadItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-3 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                    >
+                      <div className="flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0 flex-1">
+                          <span className="mr-2 inline-block rounded bg-[#FFFFFF] px-2 py-0.5 font-semibold text-[#D17A5C] dark:bg-[#1C1B19]">
+                            Trang {String(item.pageNumber).padStart(3, '0')}
+                          </span>
+                          <span className="truncate font-medium">{item.file.name}</span>
+                          <span className="ml-2 text-[#6E6A63] dark:text-[#A8A298]">
+                            ({formatFileSize(item.file.size)})
+                          </span>
+                        </div>
+
+                        <span
+                          className={`shrink-0 font-semibold ${
+                            item.status === 'success'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : item.status === 'error'
+                              ? 'text-red-600 dark:text-red-400'
+                              : item.status === 'uploading'
+                              ? 'text-[#D17A5C]'
+                              : 'text-[#6E6A63] dark:text-[#A8A298]'
+                          }`}
+                        >
+                          {item.status === 'pending' && 'Chờ tải lên'}
+                          {item.status === 'uploading' && 'Đang tải...'}
+                          {item.status === 'success' && 'Thành công'}
+                          {item.status === 'error' && 'Lỗi'}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#EAE6DF] dark:bg-[#2C2A27]">
+                        <div
+                          className={`h-full transition-all duration-300 ${
+                            item.status === 'error'
+                              ? 'bg-red-500'
+                              : item.status === 'success'
+                              ? 'bg-emerald-500'
+                              : 'bg-[#D17A5C]'
+                          }`}
+                          style={{ width: `${item.progress}%` }}
+                        />
+                      </div>
+
+                      {item.errorMessage && (
+                        <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">
+                          {item.errorMessage}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedChapter && (
+                <div className="mt-6 border-t border-[#EAE6DF] pt-6 dark:border-[#2C2A27]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold">Danh sách trang hiện có</h3>
+                    <span className="text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                      {pages.length} trang
+                    </span>
+                  </div>
+
+                  {pagesLoading ? (
+                    <p className="mt-3 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                      Đang tải danh sách trang...
+                    </p>
+                  ) : pagesError ? (
+                    <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                      {pagesError}
+                    </div>
+                  ) : pages.length === 0 ? (
+                    <p className="mt-3 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                      Chương này chưa có trang nào. Hãy tải ảnh lên ở phía trên.
+                    </p>
+                  ) : (
+                    <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                      {pages.map((page) => {
+                        const replaceState = pageReplaceStatus[page.id];
+                        const isReplacing = replaceState?.status === 'uploading';
+
+                        return (
+                          <div
+                            key={page.id}
+                            className="flex flex-col overflow-hidden rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-2.5 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                          >
+                            <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#EAE6DF] dark:bg-[#1C1B19]">
+                              <SmartImage
+                                src={page.image_url}
+                                alt={`Trang ${page.page_number}`}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+
+                            <div className="mt-2.5 flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-[#2D2A26] dark:text-[#F2EFE9]">
+                                Trang {page.page_number}
+                              </span>
+
+                              <label
+                                className={`cursor-pointer rounded-lg border border-[#EAE6DF] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#F2EFE9] ${
+                                  isReplacing ? 'pointer-events-none opacity-60' : ''
+                                }`}
+                              >
+                                {isReplacing ? 'Đang tải...' : 'Thay ảnh'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  disabled={isReplacing}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = '';
+                                    if (file) {
+                                      handleReplacePageImage(page, file);
+                                    }
+                                  }}
+                                  className="hidden"
+                                />
+                              </label>
+                            </div>
+
+                            {replaceState?.message && (
+                              <p
+                                className={`mt-2 text-[11px] leading-snug ${
+                                  replaceState.status === 'success'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : replaceState.status === 'warning'
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : replaceState.status === 'error'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-[#D17A5C]'
+                                }`}
+                              >
+                                {replaceState.message}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {comicDeleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-comic-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-xl dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-400">
+                <Trash2 className="h-5 w-5" strokeWidth={2} />
+              </span>
+              <div>
+                <h3
+                  id="delete-comic-dialog-title"
+                  className="text-base font-bold text-[#2D2A26] dark:text-[#F2EFE9]"
+                >
+                  Xác nhận xóa truyện
+                </h3>
+                <p className="mt-1 text-xs font-medium text-[#D17A5C]">
+                  {comicDeleteTarget.title} ({comicDeleteTarget.slug})
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-4 text-sm leading-relaxed text-[#6E6A63] dark:text-[#A8A298]">
+              Xóa truyện này sẽ xóa toàn bộ chương/trang và tất cả ảnh liên quan trên Supabase. Hành động này không thể hoàn tác.
+            </p>
+
+            <div className="mt-6 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={comicDeleting}
+                onClick={() => setComicDeleteTarget(null)}
+                className="rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] px-4 py-2 text-xs font-semibold text-[#2D2A26] transition hover:border-[#D17A5C] disabled:opacity-60 dark:border-[#2C2A27] dark:bg-[#24221F] dark:text-[#F2EFE9]"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={comicDeleting}
+                onClick={handleDeleteComic}
+                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-red-700 disabled:opacity-60 dark:bg-red-600 dark:hover:bg-red-500"
+              >
+                {comicDeleting ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
