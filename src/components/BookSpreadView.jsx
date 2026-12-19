@@ -57,7 +57,12 @@ function isSameSpread(a, b) {
 
 function PageCard({ page, side, hasOpposite }) {
   if (!page) {
-    return <div className="w-full max-w-[440px] aspect-[3/4]" aria-hidden="true" />;
+    return (
+      <div
+        className="h-[min(calc(100vh-160px),780px)] aspect-[9/16] max-w-full"
+        aria-hidden="true"
+      />
+    );
   }
 
   const isLeft = side === 'left';
@@ -69,12 +74,12 @@ function PageCard({ page, side, hasOpposite }) {
 
   return (
     <div
-      className={`relative w-full max-w-[440px] overflow-hidden border border-[#EAE6DF] bg-[#FFFFFF] shadow-[0_14px_34px_-12px_rgba(45,42,38,0.18)] dark:border-[#2E2C29] ${roundedClass}`}
+      className={`relative h-[min(calc(100vh-160px),780px)] aspect-[9/16] max-w-full overflow-hidden border border-[#EAE6DF] bg-white shadow-[0_14px_34px_-12px_rgba(45,42,38,0.18)] dark:border-[#2E2C29] ${roundedClass}`}
     >
       <SmartImage
         src={page.image_url}
         alt={page.alt}
-        className="aspect-[3/4] w-full select-none object-cover"
+        className="h-full w-full select-none object-contain object-center"
         draggable={false}
       />
       {/* Realistic inner spine shadow */}
@@ -199,7 +204,7 @@ export default function BookSpreadView({ leftPage, rightPage, zoom, onToggleTool
               flipState?.direction === 'prev' ? 'z-20' : 'z-10'
             }`}
           >
-            <div className="relative w-full max-w-[440px]">
+            <div className="relative w-fit max-w-full">
               <PageCard
                 page={baseLeftPage}
                 side="left"
@@ -257,7 +262,7 @@ export default function BookSpreadView({ leftPage, rightPage, zoom, onToggleTool
               flipState?.direction === 'next' ? 'z-20' : 'z-10'
             }`}
           >
-            <div className="relative w-full max-w-[440px]">
+            <div className="relative w-fit max-w-full">
               <PageCard
                 page={baseRightPage}
                 side="right"

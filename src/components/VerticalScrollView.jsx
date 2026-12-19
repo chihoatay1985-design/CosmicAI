@@ -73,12 +73,12 @@ export default function VerticalScrollView({
           }}
           data-page={page.page_number}
           style={{ width: `${widthPercent}%` }}
-          className="scroll-mt-20 overflow-hidden rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] shadow-sm transition-[width] duration-200 dark:border-[#2E2C29]"
+          className="scroll-mt-20 overflow-hidden rounded-xl border border-[#EAE6DF] bg-white shadow-sm transition-[width] duration-200 dark:border-[#2E2C29]"
         >
           <SmartImage
             src={page.image_url}
             alt={page.alt}
-            className="aspect-[3/4] w-full select-none object-cover"
+            className="aspect-[9/16] h-full w-full select-none object-contain object-center"
             loading="lazy"
             draggable={false}
           />
