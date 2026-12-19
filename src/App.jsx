@@ -194,7 +194,12 @@ export default function App() {
           <ComicReader comic={comic} pages={pages} isLoading={isComicLoading} />
         )}
 
-        {activeTab === 'ai-process' && <AiProcessPage data={aiProcessData} />}
+        {activeTab === 'ai-process' && (
+          <AiProcessPage
+            data={aiProcessData}
+            onStartReading={() => setActiveTab('reader')}
+          />
+        )}
       </div>
 
       {activeTab !== 'reader' && footer}

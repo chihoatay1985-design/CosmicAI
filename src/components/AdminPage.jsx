@@ -44,6 +44,16 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function sanitizeFilename(filename) {
+  const raw = String(filename || 'image').trim();
+  const lastDot = raw.lastIndexOf('.');
+  const base = lastDot > 0 ? raw.slice(0, lastDot) : raw;
+  const ext =
+    lastDot > 0 ? raw.slice(lastDot + 1).toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  const cleanBase = slugify(base) || 'image';
+  return ext ? `${cleanBase}.${ext}` : cleanBase;
+}
+
 export default function AdminPage({ onBackToReader }) {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -98,6 +108,20 @@ export default function AdminPage({ onBackToReader }) {
   const [uploading, setUploading] = useState(false);
   const [uploadSummary, setUploadSummary] = useState(null);
 
+  // Process steps (Timeline) state
+  const [processSteps, setProcessSteps] = useState([]);
+  const [selectedStepId, setSelectedStepId] = useState('');
+  const [processForm, setProcessForm] = useState({
+    title: '',
+    summary: '',
+    content: '',
+  });
+  const [processLoading, setProcessLoading] = useState(false);
+  const [processSaving, setProcessSaving] = useState(false);
+  const [processUploading, setProcessUploading] = useState(false);
+  const [processDeletingUrl, setProcessDeletingUrl] = useState('');
+  const [processNotice, setProcessNotice] = useState(null);
+
   useEffect(() => {
     if (!supabase) {
       setAuthLoading(false);
@@ -127,6 +151,7 @@ export default function AdminPage({ onBackToReader }) {
   useEffect(() => {
     if (!supabase || !session) return;
     loadComics();
+    loadProcessSteps();
   }, [session]);
 
   useEffect(() => {
@@ -165,6 +190,21 @@ export default function AdminPage({ onBackToReader }) {
     }
     loadPages(selectedChapterId);
   }, [session, selectedChapterId]);
+
+  useEffect(() => {
+    const current = processSteps.find(
+      (s) => String(s.id) === String(selectedStepId)
+    );
+    if (current) {
+      setProcessForm({
+        title: current.title || '',
+        summary: current.summary || '',
+        content: current.content || '',
+      });
+    } else {
+      setProcessForm({ title: '', summary: '', content: '' });
+    }
+  }, [selectedStepId, processSteps]);
 
   async function loadComics() {
     const { data, error } = await supabase
@@ -260,6 +300,226 @@ export default function AdminPage({ onBackToReader }) {
     setSelectedChapterId('');
     setUploadItems([]);
     setUploadSummary(null);
+    setProcessSteps([]);
+    setSelectedStepId('');
+    setProcessForm({ title: '', summary: '', content: '' });
+    setProcessNotice(null);
+  }
+
+  async function loadProcessSteps() {
+    if (!supabase) return;
+    setProcessLoading(true);
+    const { data, error } = await supabase
+      .from('process_steps')
+      .select('*')
+      .order('step_number', { ascending: true });
+
+    setProcessLoading(false);
+
+    if (error) {
+      setProcessNotice({
+        type: 'error',
+        message: `Không thể tải danh sách mốc Timeline: ${error.message}`,
+      });
+      return;
+    }
+
+    const normalized = (data || []).map((step) => ({
+      ...step,
+      images: Array.isArray(step.images) ? step.images.filter(Boolean) : [],
+    }));
+    setProcessSteps(normalized);
+    if (normalized.length > 0) {
+      setSelectedStepId((prev) =>
+        normalized.some((s) => String(s.id) === String(prev))
+          ? prev
+          : String(normalized[0].id)
+      );
+    }
+  }
+
+  async function handleSaveProcessStep(e) {
+    e.preventDefault();
+    if (!supabase || !selectedStep) return;
+
+    const cleanTitle = processForm.title.trim();
+    if (!cleanTitle) {
+      setProcessNotice({ type: 'error', message: 'Tiêu đề mốc không được để trống.' });
+      return;
+    }
+
+    setProcessSaving(true);
+    setProcessNotice(null);
+
+    const payload = {
+      title: cleanTitle,
+      summary: processForm.summary.trim(),
+      content: processForm.content,
+    };
+
+    const { error } = await supabase
+      .from('process_steps')
+      .update(payload)
+      .eq('id', selectedStep.id);
+
+    setProcessSaving(false);
+
+    if (error) {
+      setProcessNotice({
+        type: 'error',
+        message: `Lỗi lưu mốc ${selectedStep.step_number}: ${error.message}`,
+      });
+      return;
+    }
+
+    setProcessSteps((prev) =>
+      prev.map((step) =>
+        String(step.id) === String(selectedStep.id)
+          ? { ...step, ...payload }
+          : step
+      )
+    );
+    setProcessNotice({
+      type: 'success',
+      message: `Đã lưu thông tin Mốc ${selectedStep.step_number}: "${cleanTitle}".`,
+    });
+  }
+
+  async function handleUploadProcessImages(e) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!supabase || !selectedStep || files.length === 0) return;
+
+    setProcessUploading(true);
+    setProcessNotice(null);
+
+    const uploadedUrls = [];
+    const failedFiles = [];
+
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const cleanName = sanitizeFilename(file.name);
+        const storagePath = `process/step-${selectedStep.step_number}/${Date.now()}_${cleanName}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from(COMICS_BUCKET)
+          .upload(storagePath, file, {
+            upsert: false,
+            contentType: file.type || undefined,
+          });
+
+        if (uploadError) {
+          failedFiles.push(`${file.name} (${uploadError.message})`);
+          continue;
+        }
+
+        const { data: urlData } = supabase.storage
+          .from(COMICS_BUCKET)
+          .getPublicUrl(storagePath);
+
+        if (urlData?.publicUrl) {
+          uploadedUrls.push(urlData.publicUrl);
+        } else {
+          failedFiles.push(`${file.name} (không lấy được public URL)`);
+        }
+      }
+
+      if (uploadedUrls.length > 0) {
+        const existingImages = Array.isArray(selectedStep.images)
+          ? selectedStep.images
+          : [];
+        const nextImages = [...existingImages, ...uploadedUrls];
+
+        const { error: updateError } = await supabase
+          .from('process_steps')
+          .update({ images: nextImages })
+          .eq('id', selectedStep.id);
+
+        if (updateError) {
+          throw updateError;
+        }
+
+        setProcessSteps((prev) =>
+          prev.map((step) =>
+            String(step.id) === String(selectedStep.id)
+              ? { ...step, images: nextImages }
+              : step
+          )
+        );
+      }
+
+      if (failedFiles.length === 0) {
+        setProcessNotice({
+          type: 'success',
+          message: `Đã tải lên ${uploadedUrls.length} ảnh cho Mốc ${selectedStep.step_number}.`,
+        });
+      } else {
+        setProcessNotice({
+          type: 'error',
+          message: `Tải thành công ${uploadedUrls.length} ảnh, lỗi ${failedFiles.length} ảnh: ${failedFiles.join('; ')}`,
+        });
+      }
+    } catch (err) {
+      setProcessNotice({
+        type: 'error',
+        message: `Lỗi cập nhật ảnh mốc: ${err?.message || 'Không xác định'}`,
+      });
+    } finally {
+      setProcessUploading(false);
+    }
+  }
+
+  async function handleDeleteProcessImage(imageUrl) {
+    if (!supabase || !selectedStep || !imageUrl) return;
+
+    setProcessDeletingUrl(imageUrl);
+    setProcessNotice(null);
+
+    try {
+      const existingImages = Array.isArray(selectedStep.images)
+        ? selectedStep.images
+        : [];
+      const nextImages = existingImages.filter((url) => url !== imageUrl);
+
+      const { error: updateError } = await supabase
+        .from('process_steps')
+        .update({ images: nextImages })
+        .eq('id', selectedStep.id);
+
+      if (updateError) throw updateError;
+
+      setProcessSteps((prev) =>
+        prev.map((step) =>
+          String(step.id) === String(selectedStep.id)
+            ? { ...step, images: nextImages }
+            : step
+        )
+      );
+
+      let storageWarning = '';
+      const storagePath = extractStoragePath(imageUrl, COMICS_BUCKET);
+      if (storagePath) {
+        const { error: removeError } = await supabase.storage
+          .from(COMICS_BUCKET)
+          .remove([storagePath]);
+        if (removeError) {
+          storageWarning = ` (chưa xóa được file trên Storage: ${removeError.message})`;
+        }
+      }
+
+      setProcessNotice({
+        type: 'success',
+        message: `Đã xóa ảnh khỏi Mốc ${selectedStep.step_number}${storageWarning}.`,
+      });
+    } catch (err) {
+      setProcessNotice({
+        type: 'error',
+        message: `Lỗi xóa ảnh: ${err?.message || 'Không thể xóa ảnh.'}`,
+      });
+    } finally {
+      setProcessDeletingUrl('');
+    }
   }
 
   async function handleCreateComic(e) {
@@ -778,6 +1038,7 @@ export default function AdminPage({ onBackToReader }) {
 
   const selectedComic = comics.find((c) => String(c.id) === String(selectedComicId));
   const selectedChapter = chapters.find((ch) => String(ch.id) === String(selectedChapterId));
+  const selectedStep = processSteps.find((s) => String(s.id) === String(selectedStepId));
 
   return (
     <div className="flex-1 bg-[#FAF8F5] text-[#2D2A26] dark:bg-[#141413] dark:text-[#F2EFE9]">
@@ -1400,6 +1661,236 @@ export default function AdminPage({ onBackToReader }) {
                       })}
                     </div>
                   )}
+                </div>
+              )}
+            </section>
+
+            {/* Step 4: Timeline Management (Quá trình làm AI) */}
+            <section className="rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold">
+                    4. Quản lý Timeline (Quá trình làm AI)
+                  </h2>
+                  <p className="mt-1 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                    Chỉnh sửa nội dung 4 mốc quy trình và tải ảnh hậu trường lên{' '}
+                    <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 dark:bg-[#24221F]">
+                      process/step-{selectedStep?.step_number ?? '{step_number}'}/
+                    </code>
+                  </p>
+                </div>
+
+                {selectedStep && (
+                  <span className="rounded-full bg-[#FAF8F5] px-3 py-1 text-xs font-medium text-[#D17A5C] dark:bg-[#24221F]">
+                    Mốc {selectedStep.step_number}: {selectedStep.title}
+                  </span>
+                )}
+              </div>
+
+              {processLoading ? (
+                <p className="mt-4 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                  Đang tải danh sách mốc Timeline...
+                </p>
+              ) : processSteps.length === 0 ? (
+                <p className="mt-4 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                  Chưa có dữ liệu trong bảng{' '}
+                  <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 dark:bg-[#24221F]">
+                    process_steps
+                  </code>
+                  .
+                </p>
+              ) : (
+                <div className="mt-4 space-y-5">
+                  {/* Step Selector */}
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    {processSteps.map((step) => {
+                      const isSelected =
+                        String(step.id) === String(selectedStepId);
+                      return (
+                        <button
+                          key={step.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedStepId(String(step.id));
+                            setProcessNotice(null);
+                          }}
+                          className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
+                            isSelected
+                              ? 'border-[#D17A5C] bg-[#D17A5C] text-white shadow-sm'
+                              : 'border-[#EAE6DF] bg-[#FAF8F5] text-[#2D2A26] hover:border-[#D17A5C]/60 dark:border-[#2C2A27] dark:bg-[#24221F] dark:text-[#F2EFE9]'
+                          }`}
+                        >
+                          <span
+                            className={`text-[11px] font-bold uppercase tracking-wider ${
+                              isSelected
+                                ? 'text-white/90'
+                                : 'text-[#D17A5C]'
+                            }`}
+                          >
+                            Mốc {step.step_number}
+                          </span>
+                          <span className="mt-0.5 line-clamp-1 text-xs font-semibold">
+                            {step.title}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {selectedStep && (
+                    <div className="grid gap-6 lg:grid-cols-2">
+                      {/* Edit text fields */}
+                      <form
+                        onSubmit={handleSaveProcessStep}
+                        className="space-y-3 rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-4 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                      >
+                        <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                          Nội dung Mốc {selectedStep.step_number}
+                        </p>
+
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                            Tiêu đề (title)
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={processForm.title}
+                            onChange={(e) =>
+                              setProcessForm((prev) => ({
+                                ...prev,
+                                title: e.target.value,
+                              }))
+                            }
+                            placeholder="Tiêu đề mốc"
+                            className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                            Tóm tắt ngắn (summary)
+                          </label>
+                          <input
+                            type="text"
+                            value={processForm.summary}
+                            onChange={(e) =>
+                              setProcessForm((prev) => ({
+                                ...prev,
+                                summary: e.target.value,
+                              }))
+                            }
+                            placeholder="Tóm tắt ngắn hiển thị đầu mốc"
+                            className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                            Nội dung chi tiết (content)
+                          </label>
+                          <textarea
+                            rows={5}
+                            value={processForm.content}
+                            onChange={(e) =>
+                              setProcessForm((prev) => ({
+                                ...prev,
+                                content: e.target.value,
+                              }))
+                            }
+                            placeholder="Mô tả chi tiết quá trình thực hiện (hỗ trợ xuống dòng)"
+                            className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={processSaving}
+                          className="rounded-xl bg-[#D17A5C] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#B9684C] disabled:opacity-60"
+                        >
+                          {processSaving ? 'Đang lưu...' : 'Lưu mốc'}
+                        </button>
+                      </form>
+
+                      {/* Upload & manage images */}
+                      <div className="space-y-4 rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-4 dark:border-[#2C2A27] dark:bg-[#24221F]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                            Ảnh hậu trường ({selectedStep.images?.length || 0})
+                          </p>
+
+                          <label
+                            className={`cursor-pointer rounded-xl bg-[#2D2A26] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#D17A5C] dark:bg-[#F2EFE9] dark:text-[#141413] dark:hover:bg-[#D17A5C] dark:hover:text-white ${
+                              processUploading ? 'pointer-events-none opacity-60' : ''
+                            }`}
+                          >
+                            {processUploading ? 'Đang tải lên...' : '+ Tải ảnh lên'}
+                            <input
+                              type="file"
+                              multiple
+                              accept="image/*"
+                              disabled={processUploading}
+                              onChange={handleUploadProcessImages}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        {!selectedStep.images ||
+                        selectedStep.images.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D8D0C5] bg-[#FFFFFF]/60 px-4 py-8 text-center dark:border-[#34312D] dark:bg-[#1C1B19]/60">
+                            <p className="text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                              Chưa có ảnh nào cho Mốc {selectedStep.step_number}.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                            {selectedStep.images.map((url, idx) => {
+                              const isDeletingThis = processDeletingUrl === url;
+                              return (
+                                <div
+                                  key={`${url}-${idx}`}
+                                  className="flex flex-col overflow-hidden rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] p-2 dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                                >
+                                  <div className="aspect-[4/3] w-full overflow-hidden rounded-lg bg-[#EAE6DF] dark:bg-[#24221F]">
+                                    <SmartImage
+                                      src={url}
+                                      alt={`Mốc ${selectedStep.step_number} - Ảnh ${idx + 1}`}
+                                      loading="lazy"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={isDeletingThis || Boolean(processDeletingUrl)}
+                                    onClick={() => handleDeleteProcessImage(url)}
+                                    className="mt-2 inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-60 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+                                  >
+                                    <Trash2 className="h-3 w-3" strokeWidth={2} />
+                                    <span>
+                                      {isDeletingThis ? 'Đang xóa...' : 'Xóa'}
+                                    </span>
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {processNotice && (
+                <div
+                  className={`mt-4 rounded-xl px-3.5 py-2.5 text-xs ${
+                    processNotice.type === 'success'
+                      ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300'
+                      : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300'
+                  }`}
+                >
+                  {processNotice.message}
                 </div>
               )}
             </section>

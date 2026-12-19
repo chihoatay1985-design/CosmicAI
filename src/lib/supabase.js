@@ -96,3 +96,72 @@ export async function fetchLatestComic() {
     return null;
   }
 }
+
+export const DEFAULT_PROCESS_STEPS = [
+  {
+    id: 'default-step-1',
+    step_number: 1,
+    title: 'Lên ý tưởng & Cốt truyện',
+    summary: 'Xây dựng thông điệp học thuật, nhân vật và kịch bản phân cảnh cùng Gemini.',
+    content:
+      'Từ chủ đề về cách sử dụng AI có trách nhiệm trong học tập, người dùng cùng Gemini phác thảo xung đột chính, tâm lý nhân vật và chia nhịp câu chuyện thành từng trang rõ ràng.\nMọi lời thoại đều được biên tập lại để giữ giọng văn tự nhiên, gần gũi với học sinh – sinh viên.',
+    images: [],
+  },
+  {
+    id: 'default-step-2',
+    step_number: 2,
+    title: 'Vẽ truyện tranh',
+    summary: 'Tạo hình minh họa và dàn trang truyện bằng Gemini NotebookLM.',
+    content:
+      'Dựa trên kịch bản từng trang, Gemini NotebookLM hỗ trợ trực quan hóa các khung tranh, biểu cảm nhân vật và bố cục dẫn mắt người đọc.\nNgười thực hiện kiểm tra độ đồng nhất tạo hình, chọn lọc khung hình đạt chất lượng và tinh chỉnh lại thứ tự trang.',
+    images: [],
+  },
+  {
+    id: 'default-step-3',
+    step_number: 3,
+    title: 'Thiết kế web',
+    summary: 'Phối hợp Gemini + Antigravity xây dựng trải nghiệm đọc truyện và hậu trường.',
+    content:
+      'Trang web đọc truyện được thiết kế theo tông màu kem sáng ấm áp, hỗ trợ Dark Mode, đọc mượt trên cả máy tính lẫn điện thoại và tích hợp hệ thống quản trị nội dung.\nQuá trình phát triển vận hành theo mô hình phối hợp 3 vai trò giữa AI, công cụ lập trình và người kiểm soát.',
+    images: [],
+  },
+  {
+    id: 'default-step-4',
+    step_number: 4,
+    title: 'Kiểm chứng & Hoàn thiện',
+    summary: 'Rà soát nội dung, kiểm thử giao diện thực tế và xuất bản.',
+    content:
+      'Toàn bộ trang truyện, câu hỏi ôn tập và tốc độ tải ảnh được kiểm tra kỹ trên nhiều kích thước màn hình.\nBước cuối cùng luôn là rà soát lại thông điệp học thuật để đảm bảo sản phẩm phản ánh đúng giá trị tự chủ tư duy.',
+    images: [],
+  },
+];
+
+/**
+ * Fetches ordered AI process timeline steps from Supabase `process_steps` table.
+ * Falls back to DEFAULT_PROCESS_STEPS if Supabase is unconfigured, empty, or fails.
+ */
+export async function fetchProcessSteps() {
+  if (!supabase) return DEFAULT_PROCESS_STEPS;
+
+  try {
+    const { data, error } = await supabase
+      .from('process_steps')
+      .select('*')
+      .order('step_number', { ascending: true });
+
+    if (error || !data || data.length === 0) {
+      return DEFAULT_PROCESS_STEPS;
+    }
+
+    return data.map((step, index) => ({
+      id: step.id ?? `step-${step.step_number ?? index + 1}`,
+      step_number: step.step_number ?? index + 1,
+      title: step.title || `Bước ${step.step_number ?? index + 1}`,
+      summary: step.summary || '',
+      content: step.content || '',
+      images: Array.isArray(step.images) ? step.images.filter(Boolean) : [],
+    }));
+  } catch {
+    return DEFAULT_PROCESS_STEPS;
+  }
+}
