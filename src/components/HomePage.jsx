@@ -7,8 +7,8 @@ export default function HomePage({ comic, isLoading = false, onStartReading, onV
       <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-4 py-8 sm:px-6 sm:py-12">
         <section className="grid grid-cols-1 items-center gap-8 md:grid-cols-12 md:gap-12">
           <div className="flex justify-center md:col-span-5">
-            <div className="w-full max-w-[300px] sm:max-w-[330px]">
-              <div className="aspect-[3/4] w-full animate-pulse rounded-2xl border border-[#EAE6DF] bg-[#EAE6DF] dark:border-[#2E2C29] dark:bg-[#24221F]" />
+            <div className="w-full max-w-[300px] sm:max-w-[340px]">
+              <div className="aspect-[9/16] max-h-[70vh] w-full animate-pulse rounded-2xl border border-[#EAE6DF] bg-[#EAE6DF] dark:border-[#2E2C29] dark:bg-[#24221F]" />
             </div>
           </div>
 
@@ -34,12 +34,12 @@ export default function HomePage({ comic, isLoading = false, onStartReading, onV
       <section className="grid grid-cols-1 items-center gap-8 md:grid-cols-12 md:gap-12">
         {/* Left Column: Book Cover */}
         <div className="flex justify-center md:col-span-5">
-          <div className="group relative w-full max-w-[300px] sm:max-w-[330px]">
-            <div className="overflow-hidden rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] shadow-xl transition-transform duration-300 group-hover:-translate-y-1 dark:border-[#2E2C29] dark:bg-[#1E1D1B]">
+          <div className="group relative w-full max-w-[300px] sm:max-w-[340px]">
+            <div className="aspect-[9/16] max-h-[70vh] w-full overflow-hidden rounded-2xl border border-[#EAE6DF] bg-white shadow-xl transition-transform duration-300 group-hover:-translate-y-1 dark:border-[#2E2C29] dark:bg-zinc-900">
               <SmartImage
                 src={comic.coverUrl}
                 alt={`Bìa truyện ${comic.title}`}
-                className="aspect-[3/4] w-full object-cover"
+                className="h-full w-full object-contain object-center"
               />
             </div>
           </div>
