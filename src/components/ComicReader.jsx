@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -52,8 +52,12 @@ function buildBookSpreads(pages) {
 
 export default function ComicReader({ comic, pages = [], isLoading = false }) {
   const containerRef = useRef(null);
+  const bookWrapperRef = useRef(null);
 
   // Default mode: Book on desktop (>= 768px), Vertical Scroll on mobile (< 768px)
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 768
+  );
   const [viewMode, setViewMode] = useState(() =>
     typeof window !== 'undefined' && window.innerWidth >= 768 ? 'book' : 'scroll'
   );
@@ -63,6 +67,7 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
   const [zoom, setZoom] = useState(100);
   const [toolbarVisible, setToolbarVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [singlePageTranslateX, setSinglePageTranslateX] = useState(null);
 
   const spreads = useMemo(() => buildBookSpreads(pages), [pages]);
   const currentSpread = spreads[spreadIndex] || spreads[0];
@@ -71,6 +76,7 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
   useEffect(() => {
     const mediaQuery = window.matchMedia('(min-width: 768px)');
     const handleChange = (e) => {
+      setIsDesktop(e.matches);
       setViewMode(e.matches ? 'book' : 'scroll');
       setToolbarVisible(true);
     };
@@ -201,11 +207,63 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
 
   const isFirstSingleSpread = Boolean(!currentSpread?.left && currentSpread?.right);
   const isLastSingleSpread = Boolean(currentSpread?.left && !currentSpread?.right);
+  const isSingleSpread = isFirstSingleSpread || isLastSingleSpread;
+
+  useLayoutEffect(() => {
+    if (viewMode !== 'book' || !isDesktop || !isSingleSpread) {
+      setSinglePageTranslateX(null);
+      return;
+    }
+
+    const wrapper = bookWrapperRef.current;
+    if (!wrapper) return;
+
+    const updateOffset = () => {
+      const pageImg = wrapper.querySelector('img');
+      if (!pageImg) {
+        setSinglePageTranslateX(null);
+        return;
+      }
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const imgRect = pageImg.getBoundingClientRect();
+      if (wrapperRect.width === 0 || imgRect.width === 0) {
+        setSinglePageTranslateX(null);
+        return;
+      }
+      // Since translateX shifts both wrapper and child equally,
+      // (wrapperCenter - imgCenter) is invariant to current transform/animation state
+      // and places the single page's actual center at 50% of the parent container.
+      const wrapperCenterX = wrapperRect.left + wrapperRect.width / 2;
+      const imgCenterX = imgRect.left + imgRect.width / 2;
+      setSinglePageTranslateX(wrapperCenterX - imgCenterX);
+    };
+
+    updateOffset();
+
+    const observer = new ResizeObserver(updateOffset);
+    observer.observe(wrapper);
+    const pageImg = wrapper.querySelector('img');
+    if (pageImg) {
+      observer.observe(pageImg);
+    }
+
+    return () => observer.disconnect();
+  }, [viewMode, isDesktop, isSingleSpread, spreadIndex, zoom, pages]);
+
   const bookSpreadTranslateClass = isFirstSingleSpread
     ? 'md:[transform:translateX(-25%)]'
     : isLastSingleSpread
       ? 'md:[transform:translateX(25%)]'
       : 'md:[transform:translateX(0)]';
+
+  const bookSpreadTransformStyle =
+    isDesktop && viewMode === 'book'
+      ? isSingleSpread
+        ? singlePageTranslateX !== null
+          ? { transform: `translateX(${singlePageTranslateX}px)` }
+          : undefined
+        : { transform: 'translateX(0px)' }
+      : undefined;
 
   if (isLoading || !comic || !pages.length) {
     return (
@@ -222,9 +280,11 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
     >
       {/* Reader Canvas */}
       {viewMode === 'book' ? (
-        <div className="flex w-full flex-1 flex-col items-center overflow-x-hidden">
+        <div className="box-border flex w-full flex-1 flex-col items-center justify-center overflow-x-hidden">
           <div
-            className={`mx-auto flex w-fit max-w-full flex-1 flex-col will-change-transform transition-[transform] duration-[600ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${bookSpreadTranslateClass}`}
+            ref={bookWrapperRef}
+            style={bookSpreadTransformStyle}
+            className={`box-border m-0 p-0 flex w-fit max-w-full flex-1 flex-col will-change-transform transition-[transform] duration-[600ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${bookSpreadTranslateClass}`}
           >
             <BookSpreadView
               leftPage={currentSpread?.left}
