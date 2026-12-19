@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import SmartImage from './SmartImage';
@@ -128,6 +128,28 @@ export default function AdminPage({ onBackToReader }) {
   const [aiToolSavingId, setAiToolSavingId] = useState(null);
   const [aiToolsNotice, setAiToolsNotice] = useState(null);
 
+  const hasLoadedRef = useRef(false);
+  const currentUserIdRef = useRef(null);
+  const userId = session?.user?.id ?? null;
+
+  function clearAdminData() {
+    setComics([]);
+    setChapters([]);
+    setPages([]);
+    setPageReplaceStatus({});
+    setSelectedComicId('');
+    setSelectedChapterId('');
+    setUploadItems([]);
+    setUploadSummary(null);
+    setProcessSteps([]);
+    setSelectedStepId('');
+    setProcessForm({ title: '', summary: '', content: '' });
+    setProcessNotice(null);
+    setAiTools([]);
+    setAiToolSavingId(null);
+    setAiToolsNotice(null);
+  }
+
   useEffect(() => {
     if (!supabase) {
       setAuthLoading(false);
@@ -136,16 +158,57 @@ export default function AdminPage({ onBackToReader }) {
 
     let mounted = true;
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data?.session ?? null);
-      setAuthLoading(false);
-    });
+    async function initAuth() {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (!mounted) return;
+        const initialSession = data?.session ?? null;
+        currentUserIdRef.current = initialSession?.user?.id ?? null;
+        setSession(initialSession);
+      } finally {
+        if (mounted) {
+          setAuthLoading(false);
+        }
+      }
+    }
+
+    initAuth();
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession ?? null);
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!mounted) return;
+
+      if (
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED' ||
+        event === 'INITIAL_SESSION'
+      ) {
+        return;
+      }
+
+      if (event === 'SIGNED_OUT') {
+        hasLoadedRef.current = false;
+        currentUserIdRef.current = null;
+        setSession(null);
+        setAuthLoading(false);
+        clearAdminData();
+        return;
+      }
+
+      if (event === 'SIGNED_IN') {
+        const nextUserId = nextSession?.user?.id ?? null;
+        if (!nextUserId) return;
+
+        if (hasLoadedRef.current && currentUserIdRef.current === nextUserId) {
+          return;
+        }
+
+        hasLoadedRef.current = false;
+        currentUserIdRef.current = nextUserId;
+        setSession(nextSession);
+        setAuthLoading(false);
+      }
     });
 
     return () => {
@@ -155,20 +218,24 @@ export default function AdminPage({ onBackToReader }) {
   }, []);
 
   useEffect(() => {
-    if (!supabase || !session) return;
+    if (!supabase || !userId) return;
+    if (hasLoadedRef.current && currentUserIdRef.current === userId) return;
+
+    hasLoadedRef.current = true;
+    currentUserIdRef.current = userId;
     loadComics();
     loadProcessSteps();
     loadAiTools();
-  }, [session]);
+  }, [userId]);
 
   useEffect(() => {
-    if (!supabase || !session || !selectedComicId) {
+    if (!supabase || !userId || !selectedComicId) {
       setChapters([]);
       setSelectedChapterId('');
       return;
     }
     loadChapters(selectedComicId);
-  }, [session, selectedComicId]);
+  }, [userId, selectedComicId]);
 
   useEffect(() => {
     const current = comics.find((c) => String(c.id) === String(selectedComicId));
@@ -189,14 +256,14 @@ export default function AdminPage({ onBackToReader }) {
   }, [selectedChapterId, chapters]);
 
   useEffect(() => {
-    if (!supabase || !session || !selectedChapterId) {
+    if (!supabase || !userId || !selectedChapterId) {
       setPages([]);
       setPagesError('');
       setPageReplaceStatus({});
       return;
     }
     loadPages(selectedChapterId);
-  }, [session, selectedChapterId]);
+  }, [userId, selectedChapterId]);
 
   useEffect(() => {
     const current = processSteps.find(
@@ -299,21 +366,10 @@ export default function AdminPage({ onBackToReader }) {
   async function handleLogout() {
     if (!supabase) return;
     await supabase.auth.signOut();
-    setComics([]);
-    setChapters([]);
-    setPages([]);
-    setPageReplaceStatus({});
-    setSelectedComicId('');
-    setSelectedChapterId('');
-    setUploadItems([]);
-    setUploadSummary(null);
-    setProcessSteps([]);
-    setSelectedStepId('');
-    setProcessForm({ title: '', summary: '', content: '' });
-    setProcessNotice(null);
-    setAiTools([]);
-    setAiToolSavingId(null);
-    setAiToolsNotice(null);
+    hasLoadedRef.current = false;
+    currentUserIdRef.current = null;
+    setSession(null);
+    clearAdminData();
   }
 
   async function loadProcessSteps() {
