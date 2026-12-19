@@ -54,6 +54,23 @@ function sanitizeFilename(filename) {
   return ext ? `${cleanBase}.${ext}` : cleanBase;
 }
 
+function reorderList(list, fromIndex, toIndex) {
+  if (
+    !Array.isArray(list) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return list;
+  }
+  const next = [...list];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
 export default function AdminPage({ onBackToReader }) {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -102,6 +119,11 @@ export default function AdminPage({ onBackToReader }) {
   const [pagesLoading, setPagesLoading] = useState(false);
   const [pagesError, setPagesError] = useState('');
   const [pageReplaceStatus, setPageReplaceStatus] = useState({});
+  const [pagesOrderDirty, setPagesOrderDirty] = useState(false);
+  const [pagesOrderSaving, setPagesOrderSaving] = useState(false);
+  const [pagesOrderNotice, setPagesOrderNotice] = useState(null);
+  const [draggedPageIndex, setDraggedPageIndex] = useState(null);
+  const [dragOverPageIndex, setDragOverPageIndex] = useState(null);
 
   // Upload queue state
   const [uploadItems, setUploadItems] = useState([]);
@@ -121,6 +143,10 @@ export default function AdminPage({ onBackToReader }) {
   const [processUploading, setProcessUploading] = useState(false);
   const [processDeletingUrl, setProcessDeletingUrl] = useState('');
   const [processNotice, setProcessNotice] = useState(null);
+  const [processOrderDirty, setProcessOrderDirty] = useState(false);
+  const [processOrderSaving, setProcessOrderSaving] = useState(false);
+  const [draggedProcessImageIndex, setDraggedProcessImageIndex] = useState(null);
+  const [dragOverProcessImageIndex, setDragOverProcessImageIndex] = useState(null);
 
   // AI Tools state
   const [aiTools, setAiTools] = useState([]);
@@ -137,6 +163,11 @@ export default function AdminPage({ onBackToReader }) {
     setChapters([]);
     setPages([]);
     setPageReplaceStatus({});
+    setPagesOrderDirty(false);
+    setPagesOrderSaving(false);
+    setPagesOrderNotice(null);
+    setDraggedPageIndex(null);
+    setDragOverPageIndex(null);
     setSelectedComicId('');
     setSelectedChapterId('');
     setUploadItems([]);
@@ -145,6 +176,10 @@ export default function AdminPage({ onBackToReader }) {
     setSelectedStepId('');
     setProcessForm({ title: '', summary: '', content: '' });
     setProcessNotice(null);
+    setProcessOrderDirty(false);
+    setProcessOrderSaving(false);
+    setDraggedProcessImageIndex(null);
+    setDragOverProcessImageIndex(null);
     setAiTools([]);
     setAiToolSavingId(null);
     setAiToolsNotice(null);
@@ -260,6 +295,10 @@ export default function AdminPage({ onBackToReader }) {
       setPages([]);
       setPagesError('');
       setPageReplaceStatus({});
+      setPagesOrderDirty(false);
+      setPagesOrderNotice(null);
+      setDraggedPageIndex(null);
+      setDragOverPageIndex(null);
       return;
     }
     loadPages(selectedChapterId);
@@ -342,6 +381,10 @@ export default function AdminPage({ onBackToReader }) {
 
     setPages(data || []);
     setPageReplaceStatus({});
+    setPagesOrderDirty(false);
+    setPagesOrderNotice(null);
+    setDraggedPageIndex(null);
+    setDragOverPageIndex(null);
   }
 
   async function handleLogin(e) {
@@ -662,6 +705,68 @@ export default function AdminPage({ onBackToReader }) {
       });
     } finally {
       setProcessDeletingUrl('');
+    }
+  }
+
+  function moveProcessImage(fromIndex, toIndex) {
+    if (!selectedStep || processOrderSaving) return;
+    const currentImages = Array.isArray(selectedStep.images)
+      ? selectedStep.images
+      : [];
+    const nextImages = reorderList(currentImages, fromIndex, toIndex);
+    if (nextImages === currentImages) return;
+
+    setProcessSteps((prev) =>
+      prev.map((step) =>
+        String(step.id) === String(selectedStep.id)
+          ? { ...step, images: nextImages }
+          : step
+      )
+    );
+    setProcessOrderDirty(true);
+    setProcessNotice(null);
+  }
+
+  async function handleSaveProcessImagesOrder() {
+    if (!supabase || !selectedStep || processOrderSaving) return;
+
+    const currentImages = Array.isArray(selectedStep.images)
+      ? selectedStep.images
+      : [];
+    setProcessOrderSaving(true);
+    setProcessNotice(null);
+
+    try {
+      const updatedAt = new Date().toISOString();
+      const { error } = await supabase
+        .from('process_steps')
+        .update({
+          images: currentImages,
+          updated_at: updatedAt,
+        })
+        .eq('id', selectedStep.id);
+
+      if (error) throw error;
+
+      setProcessSteps((prev) =>
+        prev.map((step) =>
+          String(step.id) === String(selectedStep.id)
+            ? { ...step, images: currentImages, updated_at: updatedAt }
+            : step
+        )
+      );
+      setProcessOrderDirty(false);
+      setProcessNotice({
+        type: 'success',
+        message: `Đã lưu thứ tự ${currentImages.length} ảnh cho Mốc ${selectedStep.step_number}.`,
+      });
+    } catch (err) {
+      setProcessNotice({
+        type: 'error',
+        message: `Lỗi lưu thứ tự ảnh mốc ${selectedStep.step_number}: ${err?.message || 'Không thể cập nhật.'}`,
+      });
+    } finally {
+      setProcessOrderSaving(false);
     }
   }
 
@@ -1026,6 +1131,81 @@ export default function AdminPage({ onBackToReader }) {
           message: err?.message || 'Lỗi thay ảnh trang.',
         },
       }));
+    }
+  }
+
+  function movePageItem(fromIndex, toIndex) {
+    if (pagesOrderSaving) return;
+    setPages((prev) => {
+      const reordered = reorderList(prev, fromIndex, toIndex);
+      if (reordered === prev) return prev;
+      return reordered.map((item, idx) => ({
+        ...item,
+        page_number: idx + 1,
+      }));
+    });
+    setPagesOrderDirty(true);
+    setPagesOrderNotice(null);
+  }
+
+  async function handleSavePagesOrder() {
+    if (!supabase || !selectedChapter || pages.length === 0 || pagesOrderSaving) {
+      return;
+    }
+
+    setPagesOrderSaving(true);
+    setPagesOrderNotice(null);
+
+    try {
+      const renumbered = pages.map((page, idx) => ({
+        ...page,
+        page_number: idx + 1,
+      }));
+
+      // Use a temporary large positive offset to avoid UNIQUE(chapter_id, page_number) collisions
+      const tempOffset = Math.max(100000, renumbered.length + 1000);
+
+      const tempResults = await Promise.all(
+        renumbered.map((page, i) =>
+          supabase
+            .from('pages')
+            .update({ page_number: tempOffset + i + 1 })
+            .eq('id', page.id)
+        )
+      );
+      const firstTempError = tempResults.find((res) => res.error)?.error;
+      if (firstTempError) throw firstTempError;
+
+      const finalResults = await Promise.all(
+        renumbered.map((page) =>
+          supabase
+            .from('pages')
+            .update({ page_number: page.page_number })
+            .eq('id', page.id)
+        )
+      );
+      const firstFinalError = finalResults.find((res) => res.error)?.error;
+      if (firstFinalError) throw firstFinalError;
+
+      setPages(renumbered);
+      setPagesOrderDirty(false);
+      setPagesOrderNotice({
+        type: 'success',
+        message: `Đã lưu thứ tự ${renumbered.length} trang cho Chương ${selectedChapter.chapter_number}.`,
+      });
+
+      try {
+        localStorage.removeItem(COMIC_CACHE_KEY);
+      } catch {
+        // Ignore storage access errors
+      }
+    } catch (err) {
+      setPagesOrderNotice({
+        type: 'error',
+        message: `Lỗi lưu thứ tự trang: ${err?.message || 'Không thể cập nhật thứ tự trang.'}`,
+      });
+    } finally {
+      setPagesOrderSaving(false);
     }
   }
 
@@ -1719,11 +1899,47 @@ export default function AdminPage({ onBackToReader }) {
               {selectedChapter && (
                 <div className="mt-6 border-t border-[#EAE6DF] pt-6 dark:border-[#2C2A27]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold">Danh sách trang hiện có</h3>
-                    <span className="text-xs text-[#6E6A63] dark:text-[#A8A298]">
-                      {pages.length} trang
-                    </span>
+                    <div>
+                      <h3 className="text-sm font-bold">Danh sách trang hiện có</h3>
+                      {pages.length > 1 && (
+                        <p className="mt-0.5 text-[11px] text-[#6E6A63] dark:text-[#A8A298]">
+                          Kéo thả ảnh hoặc dùng nút ← / → để sắp xếp lại thứ tự trang
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                        {pages.length} trang
+                      </span>
+                      {pages.length > 1 && (
+                        <button
+                          type="button"
+                          disabled={!pagesOrderDirty || pagesOrderSaving}
+                          onClick={handleSavePagesOrder}
+                          className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                            pagesOrderDirty
+                              ? 'bg-[#D17A5C] text-white hover:bg-[#B9684C]'
+                              : 'border border-[#EAE6DF] bg-[#FAF8F5] text-[#6E6A63] dark:border-[#2C2A27] dark:bg-[#24221F] dark:text-[#A8A298]'
+                          }`}
+                        >
+                          {pagesOrderSaving ? 'Đang lưu...' : 'Lưu thứ tự'}
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {pagesOrderNotice && (
+                    <div
+                      className={`mt-3 rounded-xl px-3.5 py-2.5 text-xs ${
+                        pagesOrderNotice.type === 'success'
+                          ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300'
+                      }`}
+                    >
+                      {pagesOrderNotice.message}
+                    </div>
+                  )}
 
                   {pagesLoading ? (
                     <p className="mt-3 text-xs text-[#6E6A63] dark:text-[#A8A298]">
@@ -1739,31 +1955,111 @@ export default function AdminPage({ onBackToReader }) {
                     </p>
                   ) : (
                     <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                      {pages.map((page) => {
+                      {pages.map((page, idx) => {
                         const replaceState = pageReplaceStatus[page.id];
                         const isReplacing = replaceState?.status === 'uploading';
+                        const isDragging = draggedPageIndex === idx;
+                        const isDragOver =
+                          dragOverPageIndex === idx && draggedPageIndex !== idx;
 
                         return (
                           <div
                             key={page.id}
-                            className="flex flex-col overflow-hidden rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-2.5 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                            draggable={!pagesOrderSaving}
+                            onDragStart={(e) => {
+                              if (pagesOrderSaving) return;
+                              setDraggedPageIndex(idx);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', String(idx));
+                            }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              if (pagesOrderSaving) return;
+                              e.dataTransfer.dropEffect = 'move';
+                              if (dragOverPageIndex !== idx) {
+                                setDragOverPageIndex(idx);
+                              }
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverPageIndex === idx) {
+                                setDragOverPageIndex(null);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const rawFrom = e.dataTransfer.getData('text/plain');
+                              const fromIdx =
+                                draggedPageIndex !== null
+                                  ? draggedPageIndex
+                                  : Number(rawFrom);
+                              setDraggedPageIndex(null);
+                              setDragOverPageIndex(null);
+                              if (
+                                !pagesOrderSaving &&
+                                Number.isInteger(fromIdx) &&
+                                fromIdx !== idx
+                              ) {
+                                movePageItem(fromIdx, idx);
+                              }
+                            }}
+                            onDragEnd={() => {
+                              setDraggedPageIndex(null);
+                              setDragOverPageIndex(null);
+                            }}
+                            className={`flex select-none flex-col overflow-hidden rounded-xl border bg-[#FAF8F5] p-2.5 transition dark:bg-[#24221F] ${
+                              pagesOrderSaving
+                                ? 'border-[#EAE6DF] dark:border-[#2C2A27]'
+                                : 'cursor-grab active:cursor-grabbing'
+                            } ${
+                              isDragOver
+                                ? 'border-[#D17A5C] ring-2 ring-[#D17A5C]/60'
+                                : 'border-[#EAE6DF] dark:border-[#2C2A27]'
+                            } ${isDragging ? 'opacity-50' : ''}`}
                           >
-                            <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#EAE6DF] dark:bg-[#1C1B19]">
+                            <div className="pointer-events-none relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#EAE6DF] dark:bg-[#1C1B19]">
                               <SmartImage
                                 src={page.image_url}
                                 alt={`Trang ${page.page_number}`}
                                 loading="lazy"
                                 className="h-full w-full object-cover"
                               />
+                              <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
+                                Trang {idx + 1}
+                              </span>
                             </div>
 
-                            <div className="mt-2.5 flex items-center justify-between gap-2">
+                            <div className="mt-2.5 flex items-center justify-between gap-1.5">
                               <span className="text-xs font-semibold text-[#2D2A26] dark:text-[#F2EFE9]">
                                 Trang {page.page_number}
                               </span>
 
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  title="Đẩy lên trước"
+                                  aria-label={`Đẩy Trang ${idx + 1} lên trước`}
+                                  disabled={pagesOrderSaving || idx === 0}
+                                  onClick={() => movePageItem(idx, idx - 1)}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#EAE6DF] bg-[#FFFFFF] text-xs font-bold text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#F2EFE9]"
+                                >
+                                  ←
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Đẩy ra sau"
+                                  aria-label={`Đẩy Trang ${idx + 1} ra sau`}
+                                  disabled={pagesOrderSaving || idx === pages.length - 1}
+                                  onClick={() => movePageItem(idx, idx + 1)}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#EAE6DF] bg-[#FFFFFF] text-xs font-bold text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#F2EFE9]"
+                                >
+                                  →
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="mt-2 flex items-center justify-end">
                               <label
-                                className={`cursor-pointer rounded-lg border border-[#EAE6DF] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#F2EFE9] ${
+                                className={`w-full cursor-pointer rounded-lg border border-[#EAE6DF] bg-[#FFFFFF] px-2.5 py-1 text-center text-[11px] font-medium text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#F2EFE9] ${
                                   isReplacing ? 'pointer-events-none opacity-60' : ''
                                 }`}
                               >
@@ -1856,6 +2152,9 @@ export default function AdminPage({ onBackToReader }) {
                           onClick={() => {
                             setSelectedStepId(String(step.id));
                             setProcessNotice(null);
+                            setProcessOrderDirty(false);
+                            setDraggedProcessImageIndex(null);
+                            setDragOverProcessImageIndex(null);
                           }}
                           className={`flex flex-col items-start rounded-xl border p-3 text-left transition ${
                             isSelected
@@ -1958,25 +2257,56 @@ export default function AdminPage({ onBackToReader }) {
                       {/* Upload & manage images */}
                       <div className="space-y-4 rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-4 dark:border-[#2C2A27] dark:bg-[#24221F]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
-                            Ảnh hậu trường ({selectedStep.images?.length || 0})
-                          </p>
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-wider text-[#6E6A63] dark:text-[#A8A298]">
+                              Ảnh hậu trường ({selectedStep.images?.length || 0})
+                            </p>
+                            {(selectedStep.images?.length || 0) > 1 && (
+                              <p className="mt-0.5 text-[11px] text-[#6E6A63] dark:text-[#A8A298]">
+                                Kéo thả ảnh hoặc bấm ← / → để đổi thứ tự
+                              </p>
+                            )}
+                          </div>
 
-                          <label
-                            className={`cursor-pointer rounded-xl bg-[#2D2A26] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#D17A5C] dark:bg-[#F2EFE9] dark:text-[#141413] dark:hover:bg-[#D17A5C] dark:hover:text-white ${
-                              processUploading ? 'pointer-events-none opacity-60' : ''
-                            }`}
-                          >
-                            {processUploading ? 'Đang tải lên...' : '+ Tải ảnh lên'}
-                            <input
-                              type="file"
-                              multiple
-                              accept="image/*"
-                              disabled={processUploading}
-                              onChange={handleUploadProcessImages}
-                              className="hidden"
-                            />
-                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(selectedStep.images?.length || 0) > 1 && (
+                              <button
+                                type="button"
+                                disabled={
+                                  !processOrderDirty ||
+                                  processOrderSaving ||
+                                  processUploading ||
+                                  Boolean(processDeletingUrl)
+                                }
+                                onClick={handleSaveProcessImagesOrder}
+                                className={`rounded-xl px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                  processOrderDirty
+                                    ? 'bg-[#D17A5C] text-white hover:bg-[#B9684C]'
+                                    : 'border border-[#EAE6DF] bg-[#FFFFFF] text-[#6E6A63] dark:border-[#2C2A27] dark:bg-[#1C1B19] dark:text-[#A8A298]'
+                                }`}
+                              >
+                                {processOrderSaving ? 'Đang lưu...' : 'Lưu thứ tự'}
+                              </button>
+                            )}
+
+                            <label
+                              className={`cursor-pointer rounded-xl bg-[#2D2A26] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#D17A5C] dark:bg-[#F2EFE9] dark:text-[#141413] dark:hover:bg-[#D17A5C] dark:hover:text-white ${
+                                processUploading || processOrderSaving
+                                  ? 'pointer-events-none opacity-60'
+                                  : ''
+                              }`}
+                            >
+                              {processUploading ? 'Đang tải lên...' : '+ Tải ảnh lên'}
+                              <input
+                                type="file"
+                                multiple
+                                accept="image/*"
+                                disabled={processUploading || processOrderSaving}
+                                onChange={handleUploadProcessImages}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
                         </div>
 
                         {!selectedStep.images ||
@@ -1990,30 +2320,120 @@ export default function AdminPage({ onBackToReader }) {
                           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                             {selectedStep.images.map((url, idx) => {
                               const isDeletingThis = processDeletingUrl === url;
+                              const isBusy =
+                                processOrderSaving ||
+                                processUploading ||
+                                Boolean(processDeletingUrl);
+                              const isDragging = draggedProcessImageIndex === idx;
+                              const isDragOver =
+                                dragOverProcessImageIndex === idx &&
+                                draggedProcessImageIndex !== idx;
+
                               return (
                                 <div
                                   key={`${url}-${idx}`}
-                                  className="flex flex-col overflow-hidden rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] p-2 dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                                  draggable={!isBusy}
+                                  onDragStart={(e) => {
+                                    if (isBusy) return;
+                                    setDraggedProcessImageIndex(idx);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    e.dataTransfer.setData('text/plain', String(idx));
+                                  }}
+                                  onDragOver={(e) => {
+                                    e.preventDefault();
+                                    if (isBusy) return;
+                                    e.dataTransfer.dropEffect = 'move';
+                                    if (dragOverProcessImageIndex !== idx) {
+                                      setDragOverProcessImageIndex(idx);
+                                    }
+                                  }}
+                                  onDragLeave={() => {
+                                    if (dragOverProcessImageIndex === idx) {
+                                      setDragOverProcessImageIndex(null);
+                                    }
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    const rawFrom = e.dataTransfer.getData('text/plain');
+                                    const fromIdx =
+                                      draggedProcessImageIndex !== null
+                                        ? draggedProcessImageIndex
+                                        : Number(rawFrom);
+                                    setDraggedProcessImageIndex(null);
+                                    setDragOverProcessImageIndex(null);
+                                    if (
+                                      !isBusy &&
+                                      Number.isInteger(fromIdx) &&
+                                      fromIdx !== idx
+                                    ) {
+                                      moveProcessImage(fromIdx, idx);
+                                    }
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggedProcessImageIndex(null);
+                                    setDragOverProcessImageIndex(null);
+                                  }}
+                                  className={`flex select-none flex-col overflow-hidden rounded-xl border bg-[#FFFFFF] p-2 transition dark:bg-[#1C1B19] ${
+                                    isBusy
+                                      ? 'border-[#EAE6DF] dark:border-[#2C2A27]'
+                                      : 'cursor-grab active:cursor-grabbing'
+                                  } ${
+                                    isDragOver
+                                      ? 'border-[#D17A5C] ring-2 ring-[#D17A5C]/60'
+                                      : 'border-[#EAE6DF] dark:border-[#2C2A27]'
+                                  } ${isDragging ? 'opacity-50' : ''}`}
                                 >
-                                  <div className="aspect-[4/3] w-full overflow-hidden rounded-lg bg-[#EAE6DF] dark:bg-[#24221F]">
+                                  <div className="pointer-events-none relative aspect-[4/3] w-full overflow-hidden rounded-lg bg-[#EAE6DF] dark:bg-[#24221F]">
                                     <SmartImage
                                       src={url}
                                       alt={`Mốc ${selectedStep.step_number} - Ảnh ${idx + 1}`}
                                       loading="lazy"
                                       className="h-full w-full object-cover"
                                     />
-                                  </div>
-                                  <button
-                                    type="button"
-                                    disabled={isDeletingThis || Boolean(processDeletingUrl)}
-                                    onClick={() => handleDeleteProcessImage(url)}
-                                    className="mt-2 inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-60 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
-                                  >
-                                    <Trash2 className="h-3 w-3" strokeWidth={2} />
-                                    <span>
-                                      {isDeletingThis ? 'Đang xóa...' : 'Xóa'}
+                                    <span className="absolute left-1.5 top-1.5 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
+                                      Ảnh {idx + 1}
                                     </span>
-                                  </button>
+                                  </div>
+
+                                  <div className="mt-2 flex items-center justify-between gap-1">
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        title="Đẩy lên trước"
+                                        aria-label={`Đẩy Ảnh ${idx + 1} lên trước`}
+                                        disabled={isBusy || idx === 0}
+                                        onClick={() => moveProcessImage(idx, idx - 1)}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#EAE6DF] bg-[#FAF8F5] text-xs font-bold text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#2C2A27] dark:bg-[#24221F] dark:text-[#F2EFE9]"
+                                      >
+                                        ←
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Đẩy ra sau"
+                                        aria-label={`Đẩy Ảnh ${idx + 1} ra sau`}
+                                        disabled={
+                                          isBusy ||
+                                          idx === selectedStep.images.length - 1
+                                        }
+                                        onClick={() => moveProcessImage(idx, idx + 1)}
+                                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[#EAE6DF] bg-[#FAF8F5] text-xs font-bold text-[#2D2A26] transition hover:border-[#D17A5C] hover:text-[#D17A5C] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#2C2A27] dark:bg-[#24221F] dark:text-[#F2EFE9]"
+                                      >
+                                        →
+                                      </button>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      disabled={isDeletingThis || isBusy}
+                                      onClick={() => handleDeleteProcessImage(url)}
+                                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 transition hover:bg-red-100 disabled:opacity-60 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+                                    >
+                                      <Trash2 className="h-3 w-3" strokeWidth={2} />
+                                      <span>
+                                        {isDeletingThis ? 'Đang xóa...' : 'Xóa'}
+                                      </span>
+                                    </button>
+                                  </div>
                                 </div>
                               );
                             })}
