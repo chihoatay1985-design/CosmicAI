@@ -19,34 +19,20 @@ import {
   XCircle,
   ZoomIn,
 } from 'lucide-react';
-import { DEFAULT_PROCESS_STEPS, fetchProcessSteps } from '../lib/supabase';
+import {
+  DEFAULT_AI_TOOLS,
+  DEFAULT_PROCESS_STEPS,
+  fetchAiTools,
+  fetchProcessSteps,
+} from '../lib/supabase';
 
-const AI_TOOLS = [
-  {
-    id: 'gemini',
-    name: 'Gemini',
-    shortRole: 'Lên ý tưởng và cốt truyện.',
-    detail:
-      'Phân tích chủ đề học thuật, phác thảo tuyến nhân vật, xây dựng xung đột kịch bản và chia nhịp thoại mạch lạc cho từng trang truyện.',
-    icon: MessageSquareText,
-  },
-  {
-    id: 'notebooklm',
-    name: 'Gemini NotebookLM',
-    shortRole: 'Vẽ truyện tranh.',
-    detail:
-      'Chuyển hóa kịch bản thành khung tranh minh họa nhất quán, thể hiện biểu cảm nhân vật và bố cục dẫn mắt trực quan.',
-    icon: ImageIcon,
-  },
-  {
-    id: 'antigravity',
-    name: 'Gemini + Antigravity',
-    shortRole: 'Thiết kế web.',
-    detail:
-      'Lên kiến trúc giao diện, triển khai mã nguồn trang đọc truyện, tối ưu Dark Mode, responsive và tích hợp hệ thống quản trị.',
-    icon: Code2,
-  },
-];
+function getAiToolIcon(tool, index) {
+  const order = tool?.sort_order ?? index + 1;
+  if (order === 1) return MessageSquareText;
+  if (order === 2) return ImageIcon;
+  if (order === 3) return Code2;
+  return MessageSquareText;
+}
 
 const WEB_ROLES = [
   {
@@ -297,7 +283,8 @@ function StepDetailContent({
 
 export default function AiProcessPage({ onStartReading }) {
   // Section 1: AI Tools
-  const [selectedToolId, setSelectedToolId] = useState(AI_TOOLS[0].id);
+  const [aiTools, setAiTools] = useState(DEFAULT_AI_TOOLS);
+  const [selectedToolId, setSelectedToolId] = useState(DEFAULT_AI_TOOLS[0].id);
 
   // Section 2: Interactive Timeline
   const [steps, setSteps] = useState(DEFAULT_PROCESS_STEPS);
@@ -317,6 +304,17 @@ export default function AiProcessPage({ onStartReading }) {
 
   useEffect(() => {
     let cancelled = false;
+    fetchAiTools().then((loadedTools) => {
+      if (cancelled || !Array.isArray(loadedTools) || loadedTools.length === 0) {
+        return;
+      }
+      setAiTools(loadedTools);
+      setSelectedToolId((prev) =>
+        loadedTools.some((t) => String(t.id) === String(prev))
+          ? prev
+          : loadedTools[0].id
+      );
+    });
     fetchProcessSteps().then((loadedSteps) => {
       if (cancelled || !Array.isArray(loadedSteps) || loadedSteps.length === 0) {
         return;
@@ -350,7 +348,8 @@ export default function AiProcessPage({ onStartReading }) {
   }, [lightboxImage]);
 
   const activeTool =
-    AI_TOOLS.find((tool) => tool.id === selectedToolId) || AI_TOOLS[0];
+    aiTools.find((tool) => String(tool.id) === String(selectedToolId)) ||
+    aiTools[0];
   const activeStep =
     steps.find((step) => step.step_number === activeStepNum) || steps[0];
 
@@ -420,9 +419,9 @@ export default function AiProcessPage({ onStartReading }) {
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {AI_TOOLS.map((tool) => {
-              const Icon = tool.icon;
-              const isSelected = tool.id === activeTool.id;
+            {aiTools.map((tool, index) => {
+              const Icon = getAiToolIcon(tool, index);
+              const isSelected = String(tool.id) === String(activeTool.id);
 
               return (
                 <button
@@ -454,7 +453,7 @@ export default function AiProcessPage({ onStartReading }) {
                           : 'text-[#6E6A63] dark:text-[#A8A39B]'
                       }`}
                     >
-                      {tool.shortRole}
+                      {tool.short_desc}
                     </div>
                   </div>
                 </button>

@@ -122,6 +122,12 @@ export default function AdminPage({ onBackToReader }) {
   const [processDeletingUrl, setProcessDeletingUrl] = useState('');
   const [processNotice, setProcessNotice] = useState(null);
 
+  // AI Tools state
+  const [aiTools, setAiTools] = useState([]);
+  const [aiToolsLoading, setAiToolsLoading] = useState(false);
+  const [aiToolSavingId, setAiToolSavingId] = useState(null);
+  const [aiToolsNotice, setAiToolsNotice] = useState(null);
+
   useEffect(() => {
     if (!supabase) {
       setAuthLoading(false);
@@ -152,6 +158,7 @@ export default function AdminPage({ onBackToReader }) {
     if (!supabase || !session) return;
     loadComics();
     loadProcessSteps();
+    loadAiTools();
   }, [session]);
 
   useEffect(() => {
@@ -304,6 +311,9 @@ export default function AdminPage({ onBackToReader }) {
     setSelectedStepId('');
     setProcessForm({ title: '', summary: '', content: '' });
     setProcessNotice(null);
+    setAiTools([]);
+    setAiToolSavingId(null);
+    setAiToolsNotice(null);
   }
 
   async function loadProcessSteps() {
@@ -336,6 +346,83 @@ export default function AdminPage({ onBackToReader }) {
           : String(normalized[0].id)
       );
     }
+  }
+
+  async function loadAiTools() {
+    if (!supabase) return;
+    setAiToolsLoading(true);
+    const { data, error } = await supabase
+      .from('ai_tools')
+      .select('*')
+      .order('sort_order', { ascending: true });
+
+    setAiToolsLoading(false);
+
+    if (error) {
+      setAiToolsNotice({
+        type: 'error',
+        message: `Không thể tải danh sách Công cụ AI: ${error.message}`,
+      });
+      return;
+    }
+
+    setAiTools(data || []);
+  }
+
+  function handleAiToolFieldChange(toolId, field, value) {
+    setAiTools((prev) =>
+      prev.map((item) =>
+        String(item.id) === String(toolId) ? { ...item, [field]: value } : item
+      )
+    );
+  }
+
+  async function handleSaveAiTool(tool) {
+    if (!supabase || !tool) return;
+
+    const cleanName = (tool.name || '').trim();
+    if (!cleanName) {
+      setAiToolsNotice({
+        type: 'error',
+        message: 'Tên công cụ không được để trống.',
+      });
+      return;
+    }
+
+    setAiToolSavingId(tool.id);
+    setAiToolsNotice(null);
+
+    const payload = {
+      name: cleanName,
+      short_desc: (tool.short_desc || '').trim(),
+      detail: (tool.detail || '').trim(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error } = await supabase
+      .from('ai_tools')
+      .update(payload)
+      .eq('id', tool.id);
+
+    setAiToolSavingId(null);
+
+    if (error) {
+      setAiToolsNotice({
+        type: 'error',
+        message: `Lỗi lưu "${cleanName}": ${error.message}`,
+      });
+      return;
+    }
+
+    setAiTools((prev) =>
+      prev.map((item) =>
+        String(item.id) === String(tool.id) ? { ...item, ...payload } : item
+      )
+    );
+    setAiToolsNotice({
+      type: 'success',
+      message: `Đã lưu thay đổi cho "${cleanName}".`,
+    });
   }
 
   async function handleSaveProcessStep(e) {
@@ -1891,6 +1978,136 @@ export default function AdminPage({ onBackToReader }) {
                   }`}
                 >
                   {processNotice.message}
+                </div>
+              )}
+            </section>
+
+            {/* Step 5: AI Tools Management (1. Công cụ AI đã sử dụng) */}
+            <section className="rounded-2xl border border-[#EAE6DF] bg-[#FFFFFF] p-6 shadow-sm dark:border-[#2C2A27] dark:bg-[#1C1B19]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold">
+                    5. Quản lý Công cụ AI đã sử dụng
+                  </h2>
+                  <p className="mt-1 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                    Chỉnh sửa trực tiếp 3 ô công cụ hiển thị ở mục &quot;1. Công cụ AI đã sử dụng&quot; trong bảng{' '}
+                    <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 dark:bg-[#24221F]">
+                      ai_tools
+                    </code>
+                    .
+                  </p>
+                </div>
+              </div>
+
+              {aiToolsNotice && (
+                <div
+                  className={`mt-4 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                    aiToolsNotice.type === 'error'
+                      ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                  }`}
+                >
+                  {aiToolsNotice.message}
+                </div>
+              )}
+
+              {aiToolsLoading ? (
+                <p className="mt-4 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                  Đang tải danh sách Công cụ AI...
+                </p>
+              ) : aiTools.length === 0 ? (
+                <p className="mt-4 text-xs text-[#6E6A63] dark:text-[#A8A298]">
+                  Chưa có dữ liệu trong bảng{' '}
+                  <code className="rounded bg-[#FAF8F5] px-1.5 py-0.5 dark:bg-[#24221F]">
+                    ai_tools
+                  </code>
+                  .
+                </p>
+              ) : (
+                <div className="mt-4 grid gap-4 lg:grid-cols-3">
+                  {aiTools.map((tool, index) => {
+                    const isSaving = String(aiToolSavingId) === String(tool.id);
+                    return (
+                      <div
+                        key={tool.id}
+                        className="flex flex-col justify-between space-y-3 rounded-xl border border-[#EAE6DF] bg-[#FAF8F5] p-4 dark:border-[#2C2A27] dark:bg-[#24221F]"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#D17A5C]">
+                              Ô {tool.sort_order ?? index + 1}
+                            </span>
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                              Tên công cụ (name)
+                            </label>
+                            <input
+                              type="text"
+                              value={tool.name || ''}
+                              onChange={(e) =>
+                                handleAiToolFieldChange(
+                                  tool.id,
+                                  'name',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Ví dụ: Gemini"
+                              className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                              Dòng mô tả ngắn dưới tên (short_desc)
+                            </label>
+                            <input
+                              type="text"
+                              value={tool.short_desc || ''}
+                              onChange={(e) =>
+                                handleAiToolFieldChange(
+                                  tool.id,
+                                  'short_desc',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Ví dụ: Lên ý tưởng và cốt truyện."
+                              className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-xs font-medium text-[#6E6A63] dark:text-[#A8A298]">
+                              Mô tả chi tiết (detail)
+                            </label>
+                            <textarea
+                              rows={4}
+                              value={tool.detail || ''}
+                              onChange={(e) =>
+                                handleAiToolFieldChange(
+                                  tool.id,
+                                  'detail',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Mô tả chi tiết hiển thị ở khung bên dưới khi bấm chọn"
+                              className="w-full rounded-xl border border-[#EAE6DF] bg-[#FFFFFF] px-3 py-2 text-sm outline-none focus:border-[#D17A5C] dark:border-[#2C2A27] dark:bg-[#1C1B19]"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleSaveAiTool(tool)}
+                          className="w-full rounded-xl bg-[#D17A5C] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#B9684C] disabled:opacity-60"
+                        >
+                          {isSaving ? 'Đang lưu...' : 'Lưu thay đổi'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>

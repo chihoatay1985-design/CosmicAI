@@ -165,3 +165,62 @@ export async function fetchProcessSteps() {
     return DEFAULT_PROCESS_STEPS;
   }
 }
+
+export const DEFAULT_AI_TOOLS = [
+  {
+    id: 'gemini',
+    sort_order: 1,
+    name: 'Gemini',
+    short_desc: 'Lên ý tưởng và cốt truyện.',
+    detail:
+      'Phân tích chủ đề học thuật, phác thảo tuyến nhân vật, xây dựng xung đột kịch bản và chia nhịp thoại mạch lạc cho từng trang truyện.',
+  },
+  {
+    id: 'notebooklm',
+    sort_order: 2,
+    name: 'Gemini NotebookLM',
+    short_desc: 'Vẽ truyện tranh.',
+    detail:
+      'Chuyển hóa kịch bản thành khung tranh minh họa nhất quán, thể hiện biểu cảm nhân vật và bố cục dẫn mắt trực quan.',
+  },
+  {
+    id: 'antigravity',
+    sort_order: 3,
+    name: 'Gemini + Antigravity',
+    short_desc: 'Thiết kế web.',
+    detail:
+      'Lên kiến trúc giao diện, triển khai mã nguồn trang đọc truyện, tối ưu Dark Mode, responsive và tích hợp hệ thống quản trị.',
+  },
+];
+
+/**
+ * Fetches ordered AI tools from Supabase `ai_tools` table.
+ * Falls back to DEFAULT_AI_TOOLS if Supabase is unconfigured, empty, or fails.
+ */
+export async function fetchAiTools() {
+  if (!supabase) return DEFAULT_AI_TOOLS;
+
+  try {
+    const { data, error } = await supabase
+      .from('ai_tools')
+      .select('*')
+      .order('sort_order', { ascending: true });
+
+    if (error || !data || data.length === 0) {
+      return DEFAULT_AI_TOOLS;
+    }
+
+    return data.map((tool, index) => ({
+      id: tool.id ?? `ai-tool-${tool.sort_order ?? index + 1}`,
+      sort_order: tool.sort_order ?? index + 1,
+      name:
+        tool.name ||
+        DEFAULT_AI_TOOLS[index]?.name ||
+        `Công cụ ${index + 1}`,
+      short_desc: tool.short_desc || '',
+      detail: tool.detail || '',
+    }));
+  } catch {
+    return DEFAULT_AI_TOOLS;
+  }
+}
