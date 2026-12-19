@@ -199,6 +199,14 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
   const canGoNext =
     viewMode === 'book' ? spreadIndex < spreads.length - 1 : activeScrollPage < pages.length;
 
+  const isFirstSingleSpread = Boolean(!currentSpread?.left && currentSpread?.right);
+  const isLastSingleSpread = Boolean(currentSpread?.left && !currentSpread?.right);
+  const bookSpreadTranslateClass = isFirstSingleSpread
+    ? 'md:[transform:translateX(-25%)]'
+    : isLastSingleSpread
+      ? 'md:[transform:translateX(25%)]'
+      : 'md:[transform:translateX(0)]';
+
   if (isLoading || !comic || !pages.length) {
     return (
       <div className="relative flex min-h-[calc(100vh-4rem)] w-full items-center justify-center bg-[#FAF8F5] px-4 dark:bg-[#141413]">
@@ -210,16 +218,22 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
   return (
     <div
       ref={containerRef}
-      className="relative flex min-h-[calc(100vh-4rem)] w-full flex-col bg-[#FAF8F5] dark:bg-[#141413]"
+      className="relative flex min-h-[calc(100vh-4rem)] w-full flex-col overflow-x-hidden bg-[#FAF8F5] dark:bg-[#141413]"
     >
       {/* Reader Canvas */}
       {viewMode === 'book' ? (
-        <BookSpreadView
-          leftPage={currentSpread?.left}
-          rightPage={currentSpread?.right}
-          zoom={zoom}
-          onToggleToolbar={() => setToolbarVisible((v) => !v)}
-        />
+        <div className="flex w-full flex-1 flex-col items-center overflow-x-hidden">
+          <div
+            className={`mx-auto flex w-fit max-w-full flex-1 flex-col will-change-transform transition-[transform] duration-[600ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${bookSpreadTranslateClass}`}
+          >
+            <BookSpreadView
+              leftPage={currentSpread?.left}
+              rightPage={currentSpread?.right}
+              zoom={zoom}
+              onToggleToolbar={() => setToolbarVisible((v) => !v)}
+            />
+          </div>
+        </div>
       ) : (
         <VerticalScrollView
           pages={pages}
