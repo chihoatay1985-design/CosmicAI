@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Loader2,
   Maximize2,
   Minimize2,
   Minus,
@@ -68,6 +69,69 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
   const [toolbarVisible, setToolbarVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [singlePageTranslateX, setSinglePageTranslateX] = useState(null);
+  const [loadedCount, setLoadedCount] = useState(0);
+  const [allImagesReady, setAllImagesReady] = useState(false);
+
+  // Preload all page images for the current chapter before showing the reader
+  useEffect(() => {
+    if (!pages || pages.length === 0) {
+      setLoadedCount(0);
+      setAllImagesReady(true);
+      return;
+    }
+
+    let cancelled = false;
+    let completed = 0;
+    const total = pages.length;
+
+    setLoadedCount(0);
+    setAllImagesReady(false);
+
+    const markOneDone = () => {
+      if (cancelled) return;
+      completed += 1;
+      setLoadedCount(completed);
+      if (completed >= total) {
+        setAllImagesReady(true);
+      }
+    };
+
+    const safetyTimer = setTimeout(() => {
+      if (!cancelled) {
+        setAllImagesReady(true);
+      }
+    }, 15000);
+
+    pages.forEach((page) => {
+      if (!page?.image_url) {
+        markOneDone();
+        return;
+      }
+
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        if (typeof img.decode === 'function') {
+          img.decode()
+            .catch(() => {})
+            .finally(() => {
+              markOneDone();
+            });
+        } else {
+          markOneDone();
+        }
+      };
+      img.onerror = () => {
+        markOneDone();
+      };
+      img.src = page.image_url;
+    });
+
+    return () => {
+      cancelled = true;
+      clearTimeout(safetyTimer);
+    };
+  }, [pages]);
 
   const spreads = useMemo(() => buildBookSpreads(pages), [pages]);
   const currentSpread = spreads[spreadIndex] || spreads[0];
@@ -248,7 +312,7 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
     }
 
     return () => observer.disconnect();
-  }, [viewMode, isDesktop, isSingleSpread, spreadIndex, zoom, pages]);
+  }, [viewMode, isDesktop, isSingleSpread, spreadIndex, zoom, pages, allImagesReady]);
 
   const bookSpreadTranslateClass = isFirstSingleSpread
     ? 'md:[transform:translateX(-25%)]'
@@ -269,6 +333,31 @@ export default function ComicReader({ comic, pages = [], isLoading = false }) {
     return (
       <div className="relative flex min-h-[calc(100vh-4rem)] w-full items-center justify-center bg-[#FAF8F5] px-4 dark:bg-[#141413]">
         <div className="w-full max-w-[440px] animate-pulse rounded-xl border border-[#EAE6DF] bg-[#EAE6DF] aspect-[3/4] dark:border-[#2E2C29] dark:bg-[#24221F]" />
+      </div>
+    );
+  }
+
+  if (!allImagesReady) {
+    const progressPercent = Math.round((loadedCount / pages.length) * 100);
+    return (
+      <div className="relative flex min-h-[calc(100vh-4rem)] w-full items-center justify-center bg-[#FAF8F5] px-4 dark:bg-[#141413]">
+        <div className="flex w-full max-w-xs flex-col items-center gap-3 rounded-2xl border border-[#EAE6DF] bg-white/80 p-6 text-center shadow-sm backdrop-blur-sm dark:border-[#2E2C29] dark:bg-[#1E1D1B]/80">
+          <Loader2 className="h-7 w-7 animate-spin text-[#D17A5C]" strokeWidth={2} />
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-[#2D2A26] dark:text-[#F2EFE9]">
+              Đang tải truyện...
+            </p>
+            <p className="text-xs font-medium text-[#6E6A63] dark:text-[#A8A39B]">
+              {loadedCount} / {pages.length} trang
+            </p>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EAE6DF] dark:bg-[#2E2C29]">
+            <div
+              className="h-full rounded-full bg-[#D17A5C] transition-all duration-300 ease-out"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        </div>
       </div>
     );
   }
