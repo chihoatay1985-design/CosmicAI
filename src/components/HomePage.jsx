@@ -1,4 +1,4 @@
-import { ArrowRight, BookOpen, Clock, Sparkles } from 'lucide-react';
+import { ArrowRight, BookOpen, Sparkles } from 'lucide-react';
 import SmartImage from './SmartImage';
 
 export default function HomePage({ comic, isLoading = false, onStartReading, onViewAiProcess }) {
@@ -85,14 +85,6 @@ export default function HomePage({ comic, isLoading = false, onStartReading, onV
               <span>Xem quá trình làm AI</span>
             </button>
           </div>
-        </div>
-      </section>
-
-      {/* Subtle Upcoming Episode Notice */}
-      <section className="mt-10 sm:mt-14">
-        <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[#DCD6CC] bg-[#FFFFFF]/60 px-5 py-4 text-center text-sm text-[#6E6A63] dark:border-[#2E2C29] dark:bg-[#1E1D1B]/50 dark:text-[#A8A39B]">
-          <Clock className="h-4 w-4 shrink-0 text-[#7C9488]" strokeWidth={1.9} />
-          <span>{comic.nextEpisodeNote}</span>
         </div>
       </section>
     </main>
